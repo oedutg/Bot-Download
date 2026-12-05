@@ -35,6 +35,7 @@ from handlers.utils import (
 from services.logger import logger as logging, summarize_text_for_log
 from services.media.delivery import build_audio_cache_key, send_audio_with_thumbnail
 from services.platforms.universal_extractor import download_universal_media, _is_facebook_url
+from services.platforms.facebook_media import facebook_album_batches
 from utils.media_cache import build_media_cache_key
 
 logging = logging.bind(service="universal")
@@ -587,10 +588,11 @@ async def process_universal_link(
                     )
 
             if media_group:
-                sent_album = await message.answer_media_group(
-                    media=media_group,
-                    allow_sending_without_reply=True,
-                )
+                sent_album = []
+                for group in (facebook_album_batches(media_group) if is_facebook else [media_group]):
+                    sent_album.extend(await message.answer_media_group(
+                        media=group, allow_sending_without_reply=True,
+                    ))
                 if sent_album and len(sent_album) == len(media_group):
                     album_entries = []
                     for item in sent_album:
