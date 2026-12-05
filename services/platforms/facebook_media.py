@@ -413,8 +413,10 @@ async def _facebook_gallery_json(url: str, browser_profile: Optional[str], *, ti
     return data
 
 
-def _facebook_album_route_ids(data, album: str, prefix: tuple[str, ...]) -> tuple[str, ...] | None:
-    """Only accept a longer ordered set anchored to the original post/photos."""
+def _facebook_album_route_ids(
+    data, album: str, prefix: tuple[str, ...], *, allow_capped_tail: bool = False,
+) -> tuple[str, ...] | None:
+    """Verify an ordered set against the requested post token and any known prefix."""
     if not isinstance(data, list):
         return None
     photos = []
@@ -437,7 +439,9 @@ def _facebook_album_route_ids(data, album: str, prefix: tuple[str, ...]) -> tupl
             return None
         nxt = str(photo.get("next_photo_id") or "")
         if nxt and nxt not in ({ids[i + 1]} if i + 1 < len(ids) else {ids[0], ids[-1]}):
-            return None
+            if not (allow_capped_tail and len(ids) == 10 and i == 9
+                    and re.fullmatch(r"[0-9]+", nxt) and nxt not in ids):
+                return None
     return ids
 
 
@@ -513,6 +517,26 @@ def _verified_facebook_profile_photos(
     return True
 
 
+async def _download_verified_facebook_set(
+    set_url, post_url, output_dir, post_id, expected_ids, description,
+    *, browser_profile, gallery_downloader,
+):
+    result = await gallery_downloader(
+        set_url, output_dir, post_id + "-set",
+        facebook_browser_profile=browser_profile,
+        facebook_expected_photo_ids=expected_ids,
+    )
+    if not result or not all(item.type == "photo" and os.path.isfile(item.url)
+                             and os.path.getsize(item.url) > 0 for item in result.media_list):
+        return None
+    if not _verified_facebook_profile_photos(post_url, [item.url for item in result.media_list], expected_ids):
+        return None
+    positions = {ident: i for i, ident in enumerate(expected_ids)}
+    result.media_list.sort(key=lambda item: positions[os.path.splitext(os.path.basename(item.url))[0]])
+    result.description = description
+    return result
+
+
 async def _download_facebook_profile_post_photos(
     url: str, output_dir: str, post_id: str,
     *, browser_profile: Optional[str], gallery_downloader,
@@ -526,38 +550,43 @@ async def _download_facebook_profile_post_photos(
     until each individual item can be tied to the album.
     """
     record = await _facebook_profile_post_metadata(url, browser_profile, album_probe=bool(browser_profile))
+    requested_post = _facebook_profile_post_id(url)
     if not record:
+        # The post parser can start at a recommendation. Do not trust any
+        # photo or set from that result. Derive the independent set route
+        # only from the numeric identity of the requested publication.
+        if browser_profile and requested_post and re.fullmatch(r"[0-9]+", requested_post):
+            expected_album = f"pcb.{requested_post}"
+            set_url = f"https://www.facebook.com/media/set/?set={expected_album}"
+            data = await _facebook_gallery_json(set_url, browser_profile, timeout=25)
+            verified_ids = _facebook_album_route_ids(data, expected_album, (), allow_capped_tail=True)
+            if verified_ids:
+                recovered = await _download_verified_facebook_set(
+                    set_url, url, output_dir, post_id, verified_ids, "",
+                    browser_profile=browser_profile, gallery_downloader=gallery_downloader,
+                )
+                if recovered:
+                    logging.info("Facebook direct set route recovered %s verified photos", len(verified_ids))
+                    return recovered
         logging.warning("Facebook profile post lacked valid preflight metadata")
         return None
 
     ids = record["ids"]
     album = record.get("album")
-    requested_post = _facebook_profile_post_id(url)
     if (browser_profile and album and album == f"pcb.{requested_post}"
             and len(ids) < 10 and re.fullmatch(r"[0-9]+", ids[0])):
         album_url = f"https://www.facebook.com/photo/?fbid={ids[0]}&set={album}&setextract"
         data = await _facebook_gallery_json(album_url, browser_profile, timeout=25)
         expanded = _facebook_album_route_ids(data, album, ids)
         if expanded and (not record.get("next_missing") or expanded[len(ids)] == record["next_missing"]):
-            # Keep this download separate from the post route in case file
-            # verification fails or the upstream response changes mid-request.
-            result = await gallery_downloader(
-                album_url, output_dir, post_id + "-set",
-                facebook_browser_profile=browser_profile,
-                facebook_expected_photo_ids=expanded,
+            result = await _download_verified_facebook_set(
+                album_url, url, output_dir, post_id, expanded, record["post_description"],
+                browser_profile=browser_profile, gallery_downloader=gallery_downloader,
             )
-            if result and all(item.type == "photo" and os.path.isfile(item.url)
-                              and os.path.getsize(item.url) > 0 for item in result.media_list):
-                paths = [item.url for item in result.media_list]
-                if _verified_facebook_profile_photos(url, paths, expanded):
-                    positions = {ident: i for i, ident in enumerate(expanded)}
-                    result.media_list.sort(key=lambda x: positions[os.path.splitext(os.path.basename(x.url))[0]])
-                    # Ignore album-side captions; only the post-side text was
-                    # read in the original publication context.
-                    result.description = record["post_description"]
-                    logging.info("Facebook album route recovered %s photos instead of %s",
-                                 len(expanded), len(ids))
-                    return result
+            if result:
+                logging.info("Facebook album route recovered %s photos instead of %s",
+                             len(expanded), len(ids))
+                return result
             logging.warning("Facebook expanded album files failed identity checks")
     if record.get("next_missing"):
         logging.warning("Facebook post album is incomplete and could not be verified")

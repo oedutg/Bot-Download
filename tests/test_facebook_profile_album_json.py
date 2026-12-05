@@ -294,3 +294,38 @@ async def test_anonymous_requests_do_not_probe_album_with_browser(monkeypatch):
         URL, "/tmp", "test", browser_profile=None, gallery_downloader=gallery,
     )
     dump.assert_awaited_once_with(URL, None)
+
+
+@pytest.mark.asyncio
+async def test_wrong_post_preflight_uses_only_exact_set_and_no_unverified_caption(monkeypatch, tmp_path):
+    wrong = album_messages()
+    for row in wrong:
+        row[-1]["set_id"] = "pcb.987"
+    dump = AsyncMock(side_effect=[wrong, album_messages()])
+    monkeypatch.setattr(facebook_media, "_facebook_gallery_json", dump)
+    album_dir = tmp_path / f"Photos (pcb.{POST_ID})"
+    album_dir.mkdir()
+    media = []
+    for ident in IDS:
+        path = album_dir / f"{ident}.jpg"
+        path.write_bytes(b"test photo")
+        path.with_suffix(".jpg.json").write_text(json.dumps({"id": ident, "set_id": f"pcb.{POST_ID}"}))
+        media.append(SimpleNamespace(type="photo", url=str(path)))
+    gallery = AsyncMock(return_value=SimpleNamespace(media_list=media, description="Wrong caption"))
+    result = await facebook_media._download_facebook_profile_post_photos(
+        URL, str(tmp_path), "test", browser_profile="/private/profile", gallery_downloader=gallery,
+    )
+    set_url = f"https://www.facebook.com/media/set/?set=pcb.{POST_ID}"
+    assert dump.await_args.args[0] == set_url
+    assert gallery.await_args.args[0] == set_url
+    assert result.description == ""
+    assert len(result.media_list) == len(IDS)
+
+
+def test_set_route_keeps_ceiling_when_verified_next_photo_exists():
+    ids = tuple(str(900 + i) for i in range(10))
+    data = album_messages(ids)
+    data[-1][-1]["next_photo_id"] = "999"
+    album = f"pcb.{POST_ID}"
+    assert facebook_media._facebook_album_route_ids(data, album, ()) is None
+    assert facebook_media._facebook_album_route_ids(data, album, (), allow_capped_tail=True) == ids
