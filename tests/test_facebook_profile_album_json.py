@@ -329,3 +329,23 @@ def test_set_route_keeps_ceiling_when_verified_next_photo_exists():
     album = f"pcb.{POST_ID}"
     assert facebook_media._facebook_album_route_ids(data, album, ()) is None
     assert facebook_media._facebook_album_route_ids(data, album, (), allow_capped_tail=True) == ids
+
+
+@pytest.mark.asyncio
+async def test_chrome_seed_recovers_post_when_gallery_post_data_is_invalid(monkeypatch, tmp_path):
+    monkeypatch.setenv("FACEBOOK_ALBUM_BROWSER", "1")
+    browser = AsyncMock(return_value=IDS[:3])
+    monkeypatch.setattr(facebook_media, "_facebook_chrome_post_photos", browser)
+    dump = AsyncMock(side_effect=[[], album_messages()])
+    monkeypatch.setattr(facebook_media, "_facebook_gallery_json", dump)
+    verified = SimpleNamespace(media_list=IDS, description="")
+    fetch = AsyncMock(return_value=verified)
+    monkeypatch.setattr(facebook_media, "_download_verified_facebook_set", fetch)
+    result = await facebook_media._download_facebook_profile_post_photos(
+        URL, str(tmp_path), "test", browser_profile="/private/profile", gallery_downloader=AsyncMock(),
+    )
+    browser.assert_awaited_once_with(URL)
+    assert fetch.await_args.args[0] == f"https://www.facebook.com/photo/?fbid={IDS[0]}&set=pcb.{POST_ID}&setextract"
+    assert fetch.await_args.args[4] == IDS
+    assert fetch.await_args.args[5] == ""
+    assert result is verified

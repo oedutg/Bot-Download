@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 from typing import Callable, Optional
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 from html import unescape
@@ -517,6 +518,43 @@ def _verified_facebook_profile_photos(
     return True
 
 
+async def _facebook_chrome_post_photos(url: str) -> tuple[str, ...]:
+    """Use the separately installed, unprivileged Chrome probe; no cookie sharing."""
+    post = _facebook_profile_post_id(url)
+    probe = "/opt/bot-facebook-browser/probe.py"
+    executable = "/opt/bot-facebook-browser/venv/bin/python"
+    if not post or not os.path.isfile(probe) or not os.path.isfile(executable):
+        return ()
+    proc = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "/usr/sbin/runuser", "-u", "botfbbrowser", "--", executable, probe, url,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, cwd="/", start_new_session=True,
+        )
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=40)
+        if proc.returncode or len(stdout) > 4096:
+            return ()
+        result = json.loads(stdout)
+        if not isinstance(result, dict) or result.get("post") != post:
+            return ()
+        ids = result.get("photos")
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= 10
+                or not all(isinstance(i, str) and re.fullmatch(r"[0-9]{1,32}", i) for i in ids)
+                or len(set(ids)) != len(ids)):
+            return ()
+        return tuple(ids)
+    except (OSError, ValueError, asyncio.TimeoutError):
+        return ()
+    finally:
+        if proc is not None and proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+
+
 async def _download_verified_facebook_set(
     set_url, post_url, output_dir, post_id, expected_ids, description,
     *, browser_profile, gallery_downloader,
@@ -551,6 +589,32 @@ async def _download_facebook_profile_post_photos(
     """
     record = await _facebook_profile_post_metadata(url, browser_profile, album_probe=bool(browser_profile))
     requested_post = _facebook_profile_post_id(url)
+    if (browser_profile and requested_post
+            and os.getenv("FACEBOOK_ALBUM_BROWSER", "").strip() == "1"
+            and (not record or len(record["ids"]) < 10)):
+        visible = await _facebook_chrome_post_photos(url)
+        if visible:
+            album = f"pcb.{requested_post}"
+            set_url = f"https://www.facebook.com/photo/?fbid={visible[0]}&set={album}&setextract"
+            data = await _facebook_gallery_json(set_url, browser_profile, timeout=35)
+            verified = _facebook_album_route_ids(data, album, (), allow_capped_tail=True)
+            existing = record["ids"] if record else ()
+            if (verified and verified[:len(visible)] == visible
+                    and (not existing or len(verified) > len(existing)
+                         or bool(record.get("next_missing")))):
+                # We never borrow a caption from another set, even when a
+                # browser-verified route is able to recover its own photos.
+                description = record.get("post_description", "") if (
+                    existing and verified[:len(existing)] == existing
+                ) else ""
+                recovered = await _download_verified_facebook_set(
+                    set_url, url, output_dir, post_id + "-browser", verified, description,
+                    browser_profile=browser_profile, gallery_downloader=gallery_downloader,
+                )
+                if recovered:
+                    logging.info("Facebook Chrome route recovered %s verified photos", len(verified))
+                    return recovered
+            logging.warning("Facebook Chrome route could not verify the album download")
     if not record:
         # The post parser can start at a recommendation. Do not trust any
         # photo or set from that result. Derive the independent set route

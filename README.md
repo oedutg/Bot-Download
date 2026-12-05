@@ -306,3 +306,22 @@ If Downloader-Bot saves you time, you can support ongoing development and infras
 ## License
 
 Released under the [MIT License](./LICENCE).
+
+### Chrome auxiliar para álbuns do Facebook (opcional)
+
+Quando o extrator começa pela foto errada, o Chrome pode identificar as
+primeiras fotos pelo conjunto `pcb` visível no post público. A versão do bot
+com este recurso ainda usa gallery-dl para baixar e verificar o conjunto.
+A conta do Chrome auxiliar não é a conta usada para download.
+
+Na VPS Ubuntu com Google Chrome já instalado, execute
+`bash scripts/install_facebook_browser.sh [URL_DIRETA_DO_POST]`. A URL opcional
+testa o navegador sem iniciar o bot. O instalador cria um ambiente próprio em
+`/opt/bot-facebook-browser` e uma conta do sistema sem login. O Chrome roda
+com sandbox, perfil temporário e sem usar os cookies existentes. Não habilite
+o recurso se a verificação do Chrome falhar nesse servidor.
+
+Após validar e aplicar esta versão do código, ative `FACEBOOK_ALBUM_BROWSER=1`
+na configuração do bot e reinicie o serviço manualmente. Para desativar,
+remova essa variável e reinicie. O instalador não modifica `.env` nem reinicia
+serviços. O limite de dez fotos por postagem continua neste fluxo.
