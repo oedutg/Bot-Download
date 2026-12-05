@@ -306,3 +306,24 @@ If Downloader-Bot saves you time, you can support ongoing development and infras
 ## License
 
 Released under the [MIT License](./LICENCE).
+
+### Facebook público sem cookies (experimental)
+
+Defina `FACEBOOK_PUBLIC_SOURCE=igramapi` e uma chave `IGRAMAPI_API_KEY`
+no ambiente privado do bot para ativar esse modo. É desligado por padrão; remover a variável e reiniciar o serviço
+restaura o fluxo anterior.
+
+- Envia somente a URL pública necessária à [IGramAPI](https://igramapi.com/facebook-post-api/). Não envia cookies
+  nem usa o perfil Firefox no fluxo normal, inclusive em conversas privadas
+  do administrador. O comando privado de diagnóstico mantém seu fluxo próprio.
+- Envia fotos e vídeos MP4 verificados como mídia do Telegram. Não baixa nem
+  extrai ZIP de terceiros. Legendas longas também são enviadas em `caption.txt`
+  quando as legendas estiverem ativadas nas configurações do usuário.
+- Respeita o limite de 10 mídias por envio, 10 MiB por foto, 100 MiB por vídeo
+  e 150 MiB por publicação neste modo. Se só parte dos anexos estiver disponível,
+  o envio recebe um aviso separado e não reutiliza cache antigo.
+- Não suporta grupos, posts que exigem login, transmissões ao vivo ou vídeos
+  que não exponham MP4 direto. Sem mídia verificável, falha sem recorrer à conta.
+  A chave é enviada somente a `api.igramapi.com`, nunca ao CDN. A API usa
+  créditos por chamada bem-sucedida; confira a cota antes de ativar para todos.
+  Teste com um link público de álbum e outro de Reel antes de liberar em produção.

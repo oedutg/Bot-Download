@@ -54,6 +54,8 @@ class UniversalMediaResult:
     description: str
     author: str
     media_list: list[UniversalMediaItem]
+    facebook_public: bool = False
+    facebook_expected: int = 0
 
 
 def _clean_url(url: str) -> str:
