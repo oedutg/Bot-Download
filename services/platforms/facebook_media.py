@@ -755,6 +755,13 @@ async def download_facebook_media(
         if re.fullmatch(r"/reel/\d+/?", target_path):
             target = f"https://www.facebook.com{target_path.rstrip('/')}/"
 
+        from services.platforms.facebook_public import download_public_post, public_source_enabled
+
+        if public_source_enabled() and not facebook_gallery_first_test:
+            # Do not fall back to browser sessions or other extractors in
+            # public-source mode, even in the administrator's private chat.
+            return await download_public_post(target, output_dir, post_id, on_progress)
+
         if facebook_gallery_first and not facebook_gallery_first_test:
             # Legacy FB_GALLERY_FIRST callers cannot bypass photo/post identity
             # checks. The old path sent unrelated photos from Facebook feeds.

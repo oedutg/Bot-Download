@@ -35,6 +35,7 @@ from handlers.utils import (
 from services.logger import logger as logging, summarize_text_for_log
 from services.media.delivery import build_audio_cache_key, send_audio_with_thumbnail
 from services.platforms.universal_extractor import download_universal_media, _is_facebook_url
+from handlers.facebook import send_public_facebook_details
 from utils.media_cache import build_media_cache_key
 
 logging = logging.bind(service="universal")
@@ -614,6 +615,9 @@ async def process_universal_link(
                             "album_manifest",
                         )
                         logging.info("Universal cache stored: album (%s items)", len(album_entries))
+
+        if is_facebook:
+            await send_public_facebook_details(message, res, user_captions_mode, user_lang)
 
         if status_message:
             await safe_delete_message(status_message)

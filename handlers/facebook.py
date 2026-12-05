@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import html
 import os
 import re
 import shutil
@@ -21,7 +22,7 @@ from aiogram.filters import Command
 from aiogram.enums import ChatAction, ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import (
-    FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
+    BufferedInputFile, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
     InputMediaPhoto, InputMediaVideo,
 )
 
@@ -38,6 +39,7 @@ from handlers.utils import (
 from services.logger import logger as logging
 from services.media.delivery import send_audio_with_thumbnail
 from services.platforms import facebook_cache as fc
+from services.platforms.facebook_public import public_source_enabled
 from services.platforms.facebook_media import (
     FACEBOOK_LINK_REGEX, _is_facebook_url, _is_facebook_media_link,
     _resolve_facebook_short_link, download_facebook_media,
@@ -187,6 +189,30 @@ async def _send_cached(message: types.Message, cache: dict,
     return sent
 
 
+async def send_public_facebook_details(message, result, captions_mode, lang):
+    if not getattr(result, "facebook_public", False):
+        return
+    count = len(result.media_list)
+    expected = result.facebook_expected
+    pt = (lang or "pt").lower().startswith("pt")
+    try:
+        if expected > count:
+            notice = (f"Download parcial: {count} de {expected} anexos disponíveis."
+                      if pt else f"Partial download: {count} of {expected} attachments available.")
+            await message.answer(notice, allow_sending_without_reply=True)
+        # Telegram media captions have a 1,024-character limit. Use the
+        # normal preview plus a text file when the full caption would be cut.
+        description = result.description or ""
+        escaped = html.escape(description)
+        if captions_mode == "on" and len(escaped.encode("utf-16-le")) // 2 > 850:
+            await message.answer_document(
+                BufferedInputFile(description.encode("utf-8"), filename="caption.txt"),
+                allow_sending_without_reply=True,
+            )
+    except TelegramBadRequest:
+        logging.warning("Facebook public download details could not be sent")
+
+
 async def _create_callback_token(
     url: str, scope: str, owner_id: int | None, chat_id: int,
 ) -> str:
@@ -312,7 +338,7 @@ async def facebook_format_callback(call: types.CallbackQuery) -> None:
     work_dir = None
     try:
         bot_url = await get_bot_url(bot)
-        cached = None if _facebook_gallery_first_enabled() else await _load_cache(url, scope, kind)
+        cached = None if public_source_enabled() or _facebook_gallery_first_enabled() else await _load_cache(url, scope, kind)
         if cached and len(cached["items"]) == 1:
             entry = cached["items"][0]
             if entry["kind"] == kind:
@@ -348,7 +374,8 @@ async def facebook_format_callback(call: types.CallbackQuery) -> None:
             url, output_dir=work_dir, facebook_browser_profile=profile,
             facebook_gallery_first=_facebook_gallery_first_enabled(),
         )
-        if not result or len(result.media_list) != 1:
+        if (not result or len(result.media_list) != 1
+                or getattr(result, "facebook_expected", 0) > 1):
             await call.message.answer(
                 "Não consegui recuperar uma mídia única desta publicação.",
                 allow_sending_without_reply=True,
@@ -437,7 +464,7 @@ async def facebook_format_callback(call: types.CallbackQuery) -> None:
                 parse_mode=ParseMode.HTML,
             )
         entries = _file_id_entries(sent)
-        if (not _facebook_gallery_first_enabled() and entries
+        if (not public_source_enabled() and not _facebook_gallery_first_enabled() and entries
                 and len(entries) == 1 and entries[0]["kind"] == kind):
             await _save_cache(url, scope, kind, result.description, entries)
     except Exception as exc:
@@ -543,6 +570,8 @@ async def process_facebook_link(
         if facebook_gallery_first_test and not profile:
             await message.answer("Teste permitido apenas ao administrador no privado.")
             return
+        if public_source_enabled() and not facebook_gallery_first_test:
+            profile = None
         scope = fc.scope_for(profile, user_id)
         cache_kind = "document" if settings.get("as_document") == "on" else "media"
         # Bypass is only reachable via the explicit admin/private /fbteste.
@@ -555,7 +584,7 @@ async def process_facebook_link(
 
         # This route can receive mismatched media from Facebook. Do not use
         # or populate any persistent Telegram file_id cache until verified.
-        cached = None if use_gallery_first else await _load_cache(target, scope, cache_kind)
+        cached = None if use_gallery_first or public_source_enabled() else await _load_cache(target, scope, cache_kind)
         if cached:
             cached_items = fc.media_entries(cached)
             cached_keyboard = _facebook_keyboard(
@@ -642,7 +671,8 @@ async def process_facebook_link(
         has_video = any(item.type == "video" for item in result.media_list)
         keyboard = _facebook_keyboard(
             target, lang, settings, token,
-            has_video=has_video, single=len(result.media_list) == 1,
+            has_video=has_video, single=(len(result.media_list) == 1
+                and getattr(result, "facebook_expected", 0) <= 1),
         )
         sent_media = None
         if len(result.media_list) == 1:
@@ -698,7 +728,7 @@ async def process_facebook_link(
 
         # Cache only the proven scope: anonymous/public or authenticated/owner.
         # Never promote Firefox-authenticated content into a public cache.
-        entries = [] if use_gallery_first else _file_id_entries(sent_media)
+        entries = [] if use_gallery_first or public_source_enabled() else _file_id_entries(sent_media)
         if entries:
             try:
                 cache_record = {
@@ -716,6 +746,7 @@ async def process_facebook_link(
                 logging.warning("Facebook cache write failed: %s", type(exc).__name__)
 
         lease.mark_success()
+        await send_public_facebook_details(message, result, settings.get("captions", "on"), lang)
         try:
             if user_id is not None:
                 await send_analytics(
