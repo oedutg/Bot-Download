@@ -228,3 +228,69 @@ def test_verified_album_sidecars_must_match_post_identity_and_photo_ids(tmp_path
         json.dumps({"id": IDS[2], "set_id": "pcb.999999999999"})
     )
     assert not facebook_media._verified_facebook_profile_photos(URL, paths, IDS)
+
+
+@pytest.mark.asyncio
+async def test_authenticated_share_recovers_verified_full_set_and_uses_original_caption(monkeypatch, tmp_path):
+    short_url = "https://www.facebook.com/share/p/Example/"
+    prefix = IDS[:3]
+    monkeypatch.setattr(facebook_media, "_resolve_facebook_short_link", AsyncMock(return_value=URL))
+    dump = AsyncMock(side_effect=[album_messages(prefix), album_messages(IDS, "Album UI text")])
+    monkeypatch.setattr(facebook_media, "_facebook_gallery_json", dump)
+    album_dir = tmp_path / f"Photos (pcb.{POST_ID})"
+    album_dir.mkdir()
+    items = []
+    for ident in reversed(IDS):
+        path = album_dir / f"{ident}.jpg"
+        path.write_bytes(b"test photo")
+        path.with_suffix(".jpg.json").write_text(json.dumps({"id": ident, "set_id": f"pcb.{POST_ID}"}))
+        items.append(SimpleNamespace(type="photo", url=str(path)))
+    media = SimpleNamespace(media_list=items, description="Not the post caption")
+    downloader = AsyncMock(return_value=media)
+    monkeypatch.setattr(universal_extractor, "_download_with_gallery_dl", downloader)
+
+    outcome = await facebook_media.download_facebook_media(
+        short_url, output_dir=str(tmp_path), facebook_browser_profile="/private/profile",
+    )
+    assert outcome.description == TEXT
+    assert tuple(item.url.rsplit("/", 1)[-1].split(".")[0] for item in outcome.media_list) == IDS
+    assert dump.await_args_list[0].args[0] == URL
+    expected = f"https://www.facebook.com/photo/?fbid={IDS[0]}&set=pcb.{POST_ID}&setextract"
+    assert dump.await_args_list[1].args[0] == expected
+    assert downloader.await_args.args[0] == expected
+
+
+def test_album_route_rejects_wrong_post_and_out_of_order_results():
+    wrong = album_messages()
+    wrong[3][2]["set_id"] = "pcb.0"
+    assert facebook_media._facebook_album_route_ids(wrong, f"pcb.{POST_ID}", IDS[:3]) is None
+    assert facebook_media._facebook_album_route_ids(album_messages(), f"pcb.{POST_ID}", IDS[1:3]) is None
+    assert facebook_media._facebook_album_route_ids(album_messages(), f"pcb.{POST_ID}", IDS) is None
+
+
+@pytest.mark.asyncio
+async def test_equal_album_keeps_post_route_without_downloading_twice(monkeypatch):
+    dump = AsyncMock(side_effect=[album_messages(), album_messages()])
+    monkeypatch.setattr(facebook_media, "_facebook_gallery_json", dump)
+    gallery = AsyncMock(return_value=SimpleNamespace(
+        media_list=[SimpleNamespace(type="photo") for _ in IDS], description=TEXT,
+    ))
+    result = await facebook_media._download_facebook_profile_post_photos(
+        URL, "/tmp", "test", browser_profile="/private/profile", gallery_downloader=gallery,
+    )
+    assert result.description == TEXT
+    assert gallery.await_count == 1
+    assert gallery.await_args.args[0] == URL
+
+
+@pytest.mark.asyncio
+async def test_anonymous_requests_do_not_probe_album_with_browser(monkeypatch):
+    dump = AsyncMock(return_value=album_messages())
+    monkeypatch.setattr(facebook_media, "_facebook_gallery_json", dump)
+    gallery = AsyncMock(return_value=SimpleNamespace(
+        media_list=[SimpleNamespace(type="photo") for _ in IDS], description=TEXT,
+    ))
+    await facebook_media._download_facebook_profile_post_photos(
+        URL, "/tmp", "test", browser_profile=None, gallery_downloader=gallery,
+    )
+    dump.assert_awaited_once_with(URL, None)

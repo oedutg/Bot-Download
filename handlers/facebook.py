@@ -40,7 +40,7 @@ from services.media.delivery import send_audio_with_thumbnail
 from services.platforms import facebook_cache as fc
 from services.platforms.facebook_media import (
     FACEBOOK_LINK_REGEX, _is_facebook_url, _is_facebook_media_link,
-    _resolve_facebook_short_link, download_facebook_media,
+    _facebook_profile_post_id, _resolve_facebook_short_link, download_facebook_media,
 )
 
 router = Router(name="facebook_handler")
@@ -555,7 +555,9 @@ async def process_facebook_link(
 
         # This route can receive mismatched media from Facebook. Do not use
         # or populate any persistent Telegram file_id cache until verified.
-        cached = None if use_gallery_first else await _load_cache(target, scope, cache_kind)
+        # A cached single/partial result would prevent the album retry.
+        recheck_album = bool(profile and _facebook_profile_post_id(target))
+        cached = None if use_gallery_first or recheck_album else await _load_cache(target, scope, cache_kind)
         if cached:
             cached_items = fc.media_entries(cached)
             cached_keyboard = _facebook_keyboard(
@@ -698,7 +700,7 @@ async def process_facebook_link(
 
         # Cache only the proven scope: anonymous/public or authenticated/owner.
         # Never promote Firefox-authenticated content into a public cache.
-        entries = [] if use_gallery_first else _file_id_entries(sent_media)
+        entries = [] if use_gallery_first or recheck_album else _file_id_entries(sent_media)
         if entries:
             try:
                 cache_record = {
