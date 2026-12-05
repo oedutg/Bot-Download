@@ -11,6 +11,7 @@ import aiohttp
 from services.logger import logger as logging
 from services.platforms.kwai_media import _DEFAULT_UA as _KWAI_UA, extract_kwai_video_page, is_kwai_url
 from services.platforms.facebook_media import (
+    FACEBOOK_BROWSER_ALBUM_MAX,
     _facebook_failure_reason,
     _facebook_gallery_first_conflicts_with_post,
     _facebook_group_post_id,
@@ -54,6 +55,8 @@ class UniversalMediaResult:
     description: str
     author: str
     media_list: list[UniversalMediaItem]
+    facebook_browser_album: bool = False
+    facebook_album_truncated: bool = False
 
 
 def _clean_url(url: str) -> str:
@@ -363,6 +366,7 @@ async def _download_with_gallery_dl(
     facebook_expected_photo_ids: tuple[str, ...] | None = None,
     facebook_gallery_test_skip_post_check: bool = False,
     facebook_gallery_public_unverified: bool = False,
+    facebook_album_max: int = 10,
 ) -> Optional[UniversalMediaResult]:
     # Testing bypass is private/admin-only and must be explicitly enabled by
     # the caller. Never disable production identity checks for public users.
@@ -377,6 +381,13 @@ async def _download_with_gallery_dl(
         # Public extraction never borrows a private session. Authenticated
         # bypass is only reachable through the private-admin test gate above.
         logging.warning("Facebook public gallery-first cannot use Firefox cookies")
+        return None
+    if facebook_album_max != 10 and not (
+        facebook_album_max == FACEBOOK_BROWSER_ALBUM_MAX
+        and facebook_browser_profile and facebook_expected_photo_ids
+        and _is_facebook_url(url) and url.endswith("&setextract")
+        and not facebook_gallery_test_skip_post_check and not facebook_gallery_public_unverified
+    ):
         return None
     target_dir = os.path.join(output_dir, f"gdl_{post_id}")
     os.makedirs(target_dir, exist_ok=True)
@@ -396,7 +407,7 @@ async def _download_with_gallery_dl(
         cmd.extend(["-o", "directory=", "--filename", "{post_id}_{num}.{extension}"])
 
     if _is_facebook_url(url):
-        cmd.extend(facebook_gallery_arguments(facebook_browser_profile))
+        cmd.extend(facebook_gallery_arguments(facebook_browser_profile, max_items=facebook_album_max))
     cookie_file = _resolve_cookie(url)
     if cookie_file:
         cmd.extend(["--cookies", cookie_file])
@@ -411,7 +422,7 @@ async def _download_with_gallery_dl(
         try:
             _, stderr = await asyncio.wait_for(
                 proc.communicate(),
-                timeout=75 if _is_facebook_url(url) else None,
+                timeout=(140 if facebook_album_max > 10 else 75) if _is_facebook_url(url) else None,
             )
         except asyncio.TimeoutError:
             proc.kill()
@@ -477,7 +488,7 @@ async def _download_with_gallery_dl(
             downloaded = _order_facebook_photo_paths(downloaded, facebook_expected_photo_ids)
         if _is_facebook_url(url):
             # Only a single Facebook post/gallery, never an entire profile.
-            downloaded = downloaded[:10]
+            downloaded = downloaded[:facebook_album_max]
             if facebook_gallery_test_skip_post_check or facebook_gallery_public_unverified:
                 # Do not let an explicitly conflicting album/photo/login page
                 # reach Telegram. This is NOT full post-identity verification.

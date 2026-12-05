@@ -349,3 +349,51 @@ async def test_chrome_seed_recovers_post_when_gallery_post_data_is_invalid(monke
     assert fetch.await_args.args[4] == IDS
     assert fetch.await_args.args[5] == ""
     assert result is verified
+
+
+@pytest.mark.parametrize("count,sizes", [(2, [2]), (10, [10]), (11, [9, 2]),
+                                           (19, [10, 9]), (21, [10, 9, 2]), (30, [10, 10, 10])])
+def test_facebook_albums_are_split_without_reordering(count, sizes):
+    photos = list(range(count))
+    batches = list(facebook_media.facebook_album_batches(photos))
+    assert [len(batch) for batch in batches] == sizes
+    assert [x for batch in batches for x in batch] == photos
+
+
+@pytest.mark.asyncio
+async def test_browser_album_verifies_nineteen_photos_and_uses_extended_download(monkeypatch, tmp_path):
+    monkeypatch.setenv("FACEBOOK_ALBUM_BROWSER", "1")
+    ids = tuple(str(1000 + i) for i in range(19))
+    monkeypatch.setattr(facebook_media, "_facebook_chrome_post_photos", AsyncMock(return_value=ids[:5]))
+    dump = AsyncMock(side_effect=[None, album_messages(ids)])
+    monkeypatch.setattr(facebook_media, "_facebook_gallery_json", dump)
+    parent = tmp_path / f"Album (pcb.{POST_ID})"
+    parent.mkdir()
+    items = []
+    for ident in reversed(ids):
+        path = parent / f"{ident}.jpg"
+        path.write_bytes(b"test media")
+        path.with_suffix(".jpg.json").write_text(json.dumps({"id": ident, "set_id": f"pcb.{POST_ID}"}))
+        items.append(SimpleNamespace(type="photo", url=str(path)))
+    download = AsyncMock(return_value=SimpleNamespace(media_list=items, description="unverified"))
+    result = await facebook_media._download_facebook_profile_post_photos(
+        URL, str(tmp_path), "test", browser_profile="/private/profile", gallery_downloader=download,
+    )
+    assert result.facebook_browser_album
+    assert len(result.media_list) == 19
+    assert result.description == ""
+    assert dump.await_args.kwargs["max_items"] == 30
+    assert download.await_args.kwargs["facebook_album_max"] == 30
+    assert len(download.await_args.kwargs["facebook_expected_photo_ids"]) == 19
+
+
+@pytest.mark.asyncio
+async def test_extended_gallery_limit_cannot_be_used_anonymously(tmp_path, monkeypatch):
+    spawn = AsyncMock()
+    monkeypatch.setattr(universal_extractor.asyncio, "create_subprocess_exec", spawn)
+    r = await universal_extractor._download_with_gallery_dl(
+        "https://www.facebook.com/photo/?fbid=123&set=pcb.456&setextract",
+        str(tmp_path), "test", facebook_album_max=30, facebook_expected_photo_ids=("123",),
+    )
+    assert r is None
+    spawn.assert_not_awaited()

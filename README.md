@@ -324,4 +324,5 @@ o recurso se a verificação do Chrome falhar nesse servidor.
 Após validar e aplicar esta versão do código, ative `FACEBOOK_ALBUM_BROWSER=1`
 na configuração do bot e reinicie o serviço manualmente. Para desativar,
 remova essa variável e reinicie. O instalador não modifica `.env` nem reinicia
-serviços. O limite de dez fotos por postagem continua neste fluxo.
+serviços. Nessa rota verificada, o bot busca até 30 fotos e envia em grupos de 2–10,
+mantendo a ordem. O limite anterior continua nos outros fluxos.

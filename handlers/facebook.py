@@ -39,7 +39,8 @@ from services.logger import logger as logging
 from services.media.delivery import send_audio_with_thumbnail
 from services.platforms import facebook_cache as fc
 from services.platforms.facebook_media import (
-    FACEBOOK_LINK_REGEX, _is_facebook_url, _is_facebook_media_link,
+    FACEBOOK_BROWSER_ALBUM_MAX, FACEBOOK_LINK_REGEX, facebook_album_batches,
+    _is_facebook_url, _is_facebook_media_link,
     _facebook_profile_post_id, _resolve_facebook_short_link, download_facebook_media,
 )
 
@@ -615,7 +616,8 @@ async def process_facebook_link(
             await react_to_message(message, "👎", business_id=business_id)
             return
 
-        if len(result.media_list) > 10:
+        max_allowed = FACEBOOK_BROWSER_ALBUM_MAX if getattr(result, "facebook_browser_album", False) else 10
+        if len(result.media_list) > max_allowed:
             logging.warning("Facebook extraction returned too many media files")
             await handle_download_error(message, business_id=business_id)
             return
@@ -693,9 +695,11 @@ async def process_facebook_link(
                     album.append(InputMediaPhoto(
                         media=file, caption=item_caption, parse_mode=ParseMode.HTML,
                     ))
-            sent_media = await message.answer_media_group(
-                media=album, allow_sending_without_reply=True,
-            )
+            sent_media = []
+            for group in facebook_album_batches(album):
+                sent_media.extend(await message.answer_media_group(
+                    media=group, allow_sending_without_reply=True,
+                ))
             # Album has no inline keyboard; no extra source-link message.
 
         # Cache only the proven scope: anonymous/public or authenticated/owner.
@@ -719,6 +723,12 @@ async def process_facebook_link(
 
         lease.mark_success()
         try:
+            if getattr(result, "facebook_album_truncated", False):
+                count = len(result.media_list)
+                note = (f"Enviei as primeiras {count} fotos. O álbum tem mais."
+                        if (lang or "pt").lower().startswith("pt")
+                        else f"Sent the first {count} photos. The album has more.")
+                await message.answer(note, allow_sending_without_reply=True)
             if user_id is not None:
                 await send_analytics(
                     user_id=user_id, chat_type=message.chat.type,
