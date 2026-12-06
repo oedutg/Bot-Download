@@ -6,13 +6,17 @@ import json
 import logging
 import os
 import re
+import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional
 from urllib.parse import urlparse, urlunparse
 
 import httpx
-from config import COBALT_API_KEY, COBALT_API_URL
+from config import COBALT_API_KEY, COBALT_API_URL, MAX_FILE_SIZE
+from services.media.photo_sound import render_photo_sound
 from utils.cobalt_client import fetch_cobalt_data
 
 logger = logging.getLogger(__name__)
@@ -78,6 +82,7 @@ class InstagramVideo:
     description: str
     author: str
     media_list: list[InstagramMedia]
+    attached_audio: str | None = None
 
 
 def get_instagram_preview_url(media: Optional[InstagramMedia]) -> Optional[str]:
@@ -86,10 +91,102 @@ def get_instagram_preview_url(media: Optional[InstagramMedia]) -> Optional[str]:
     return media.thumb or media.url
 
 
-def _run_gallery_dl(url: str, output_dir: str, post_id: str, story_id: Optional[str] = None) -> Optional[InstagramVideo]:
+def _is_instagram_photo_post(url: str) -> bool:
+    return bool(re.fullmatch(r"/p/[A-Za-z0-9_-]+/?", urlparse(url).path))
+
+
+def _read_gallery_sidecar(path: str) -> dict:
     try:
-        target_dir = os.path.join(output_dir, f"gdl_{post_id}")
-        os.makedirs(target_dir, exist_ok=True)
+        sidecar = Path(path + ".json")
+        if sidecar.stat().st_size <= 1024 * 1024:
+            data = json.loads(sidecar.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        pass
+    return {}
+
+
+def _same_gallery_post(data: dict, post_id: str) -> bool:
+    try:
+        source = urlparse(data.get("post_url") or "")
+        return (
+            source.scheme == "https"
+            and source.netloc.lower() in {"instagram.com", "www.instagram.com"}
+            and source.path.rstrip("/") == f"/p/{post_id}"
+        )
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+def _split_gallery_audio(
+    files: list[str], post_id: str,
+) -> tuple[list[str], list[str], list[str]]:
+    """Keep audio artifacts out of photo/video albums, accepting only a matching post."""
+    media, matching, discard = [], [], []
+    for path in files:
+        ext = Path(path).suffix.lower()
+        data = _read_gallery_sidecar(path)
+        if data.get("audio_url"):
+            (matching if _same_gallery_post(data, post_id) else discard).append(path)
+        elif ext in {".m4a", ".mp3", ".aac", ".ogg", ".opus", ".wav", ".flac"}:
+            discard.append(path)
+        elif ext in {".jpg", ".jpeg", ".png", ".webp", ".mp4", ".mov", ".webm", ".mkv"}:
+            media.append(path)
+        else:
+            discard.append(path)
+    return media, matching, discard
+
+
+def _remove_gallery_file(path: str) -> None:
+    for item in (Path(path), Path(path + ".json")):
+        try:
+            item.unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Instagram could not clean a gallery artifact")
+
+
+async def _merge_instagram_photo_audio(result: InstagramVideo, output_dir: str) -> InstagramVideo:
+    audio = result.attached_audio
+    if not audio:
+        return result
+    result.attached_audio = None
+    target = None
+    keep_target = False
+    try:
+        photo = result.media_list[0]
+        with tempfile.NamedTemporaryFile(prefix="instagram-photo-sound-", suffix=".mp4",
+                                         dir=output_dir, delete=False) as file:
+            target = Path(file.name)
+        video = await render_photo_sound(Path(photo.url), Path(audio), target, max_bytes=MAX_FILE_SIZE)
+        if video:
+            result.media_list = [InstagramMedia(
+                url=str(target), type="video", width=video.width,
+                height=video.height, duration=video.duration, index=photo.index,
+            )]
+            keep_target = True
+            _remove_gallery_file(photo.url)
+        return result
+    except OSError:
+        return result
+    finally:
+        _remove_gallery_file(audio)
+        if target is not None and not keep_target:
+            _remove_gallery_file(str(target))
+
+
+def _run_gallery_dl(url: str, output_dir: str, post_id: str, story_id: Optional[str] = None) -> Optional[InstagramVideo]:
+    scratch = None
+    promoted: list[str] = []
+    try:
+        want_audio = not story_id and _is_instagram_photo_post(url)
+        os.makedirs(output_dir, exist_ok=True)
+        if want_audio:
+            # The same post can be requested concurrently by inline and chat.
+            scratch = tempfile.mkdtemp(prefix="ig-photo-audio-", dir=output_dir)
+            target_dir = scratch
+        else:
+            target_dir = os.path.join(output_dir, f"gdl_{post_id}")
+            os.makedirs(target_dir, exist_ok=True)
 
         binary = GDL_BIN if os.path.exists(GDL_BIN) else "gallery-dl"
         if story_id and INSTAGRAM_STORY_GDL_BIN:
@@ -106,7 +203,8 @@ def _run_gallery_dl(url: str, output_dir: str, post_id: str, story_id: Optional[
             "--retries", "1",
             "-d", target_dir,
             "-o", "directory=",
-            "--filename", "{shortcode}_{num}.{extension}",
+            "--filename", ("{shortcode}_{media_id}_{num}.{extension}" if want_audio
+                           else "{shortcode}_{num}.{extension}"),
             "--write-metadata",
             "--user-agent", BROWSER_UA,
         ]
@@ -134,13 +232,19 @@ def _run_gallery_dl(url: str, output_dir: str, post_id: str, story_id: Optional[
                 else:
                     logger.warning('Instagram Story: Firefox cookies.sqlite ausente')
 
+        if want_audio:
+            cmd.extend(["-o", "extractor.instagram.audio=true"])
         cmd.append(url)
 
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=70)
         if proc.returncode != 0:
-            logger.warning("gallery-dl output/warn: %s", proc.stderr)
+            if want_audio:
+                logger.warning("Instagram gallery-dl exited with code %s", proc.returncode)
+            else:
+                logger.warning("gallery-dl output/warn: %s", proc.stderr)
 
         saved_files = []
+        attached_audio = None
         caption = ""
         author = "instagram_user"
 
@@ -151,6 +255,8 @@ def _run_gallery_dl(url: str, output_dir: str, post_id: str, story_id: Optional[
                     try:
                         with open(fpath, "r", encoding="utf-8") as jf:
                             m_data = json.load(jf)
+                            if want_audio and m_data.get("audio_url"):
+                                continue
                             caption = caption or m_data.get("description") or m_data.get("caption") or ""
                             author = m_data.get("username") or m_data.get("author") or author
                     except Exception:
@@ -158,6 +264,19 @@ def _run_gallery_dl(url: str, output_dir: str, post_id: str, story_id: Optional[
                 elif not file.endswith((".part", ".ytdl", ".txt")):
                     if os.path.getsize(fpath) > 0:
                         saved_files.append(fpath)
+
+        if want_audio:
+            saved_files, sounds, discard = _split_gallery_audio(saved_files, post_id)
+            if len(saved_files) == len(sounds) == 1 and Path(saved_files[0]).suffix.lower() in {
+                ".jpg", ".jpeg", ".png", ".webp",
+            }:
+                photo_meta = _read_gallery_sidecar(saved_files[0])
+                # gallery-dl counts both the image and audio. Do not treat a
+                # partially downloaded carousel as a single-photo post.
+                if photo_meta.get("count") == 2 and _same_gallery_post(photo_meta, post_id):
+                    attached_audio = sounds.pop()
+            for path in sounds + discard:
+                _remove_gallery_file(path)
 
         if not saved_files:
             return None
@@ -183,6 +302,20 @@ def _run_gallery_dl(url: str, output_dir: str, post_id: str, story_id: Optional[
                 logger.warning('Instagram Story: ID solicitado nao corresponde a midia baixada')
                 return None
 
+        if scratch:
+            def move_out(path: str) -> str:
+                with tempfile.NamedTemporaryFile(
+                    prefix="instagram-gallery-", suffix=Path(path).suffix,
+                    dir=output_dir, delete=False,
+                ) as temp:
+                    final = temp.name
+                promoted.append(final)
+                os.replace(path, final)
+                return final
+
+            saved_files = [move_out(path) for path in saved_files]
+            if attached_audio:
+                attached_audio = move_out(attached_audio)
         media_items = []
         for idx, fpath in enumerate(saved_files):
             ext = os.path.splitext(fpath)[1].lower()
@@ -200,10 +333,18 @@ def _run_gallery_dl(url: str, output_dir: str, post_id: str, story_id: Optional[
             )
 
         if media_items:
-            return InstagramVideo(id=post_id, description=caption.strip(), author=author, media_list=media_items)
+            return InstagramVideo(
+                id=post_id, description=caption.strip(), author=author,
+                media_list=media_items, attached_audio=attached_audio,
+            )
 
     except Exception as exc:
-        logger.warning("gallery-dl falhou: %s", exc)
+        logger.warning("Instagram gallery-dl failed: %s", type(exc).__name__)
+        for path in promoted:
+            _remove_gallery_file(path)
+    finally:
+        if scratch:
+            shutil.rmtree(scratch, ignore_errors=True)
     return None
 
 
@@ -584,7 +725,7 @@ async def fetch_instagram_media(url: str, output_dir: str = "/root/Bot-Download/
         bool(res_gdl and res_gdl.media_list),
     )
     if res_gdl and res_gdl.media_list:
-        return res_gdl
+        return await _merge_instagram_photo_audio(res_gdl, output_dir)
 
     # 2. yt-dlp: resolve Reel/vídeo e também foto/carrossel via CDN.
     _t = time.monotonic()

@@ -59,7 +59,8 @@ def _instagram_identity(url: str) -> str:
 def _cache_key(url: str, kind: str) -> str:
     identity = _instagram_identity(url)
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:32]
-    return build_media_cache_key("instagram", variant=f"message-v1:{kind}:{digest}")
+    version = "v2" if kind == "photo" and urlparse(url).path.startswith("/p/") else "v1"
+    return build_media_cache_key("instagram", variant=f"message-{version}:{kind}:{digest}")
 
 
 def _get_post_lock(url: str) -> asyncio.Lock:

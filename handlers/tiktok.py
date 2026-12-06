@@ -2,6 +2,8 @@ import asyncio
 import datetime
 import os
 import re
+import tempfile
+from pathlib import Path
 import time
 from typing import Optional
 from urllib.parse import urlparse
@@ -25,6 +27,7 @@ from services.media.delivery import (
     send_audio_with_thumbnail,
     send_cached_media_entries,
 )
+from services.media.photo_sound import fetch_tiktok_photo_asset, render_photo_sound
 from services.media.orchestration import run_single_media_flow
 from handlers.user import update_info
 from handlers.utils import (
@@ -484,6 +487,15 @@ async def process_tiktok_photos(
         )
 
         as_document = user_settings.get("as_document") == "on" if isinstance(user_settings, dict) else False
+        if len(images) == 1 and info and info.music_play_url:
+            delivered = await _send_tiktok_photo_with_sound(
+                message, images[0], info, video_url, bot_url, user_settings,
+                audio_callback_data, user_lang, as_document,
+            )
+            if delivered:
+                await maybe_delete_user_message(message, user_settings.get("delete_message", "off"))
+                return True
+
         if as_document and len(images) > 1:
             from utils.zip_utils import create_photos_zip
 
@@ -596,6 +608,46 @@ async def process_tiktok_photos(
         return True
     finally:
         await safe_delete_message(status_message)
+
+
+async def _send_tiktok_photo_with_sound(
+    message, photo_url, info, source_url, bot_url, settings,
+    audio_callback_data, lang, as_document,
+) -> bool:
+    """Return False before sending if the post's own audio cannot be rendered."""
+    with tempfile.TemporaryDirectory(prefix="tiktok-photo-sound-") as directory:
+        folder = Path(directory)
+        photo, sound, video = folder / "still.jpg", folder / "sound", folder / "TikTok.mp4"
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=12),
+            headers={"Referer": "https://www.tiktok.com/"},
+            cookie_jar=aiohttp.DummyCookieJar(),
+        ) as session:
+            if not await fetch_tiktok_photo_asset(session, photo_url, photo, 12 * 1024**2):
+                return False
+            if not await fetch_tiktok_photo_asset(session, info.music_play_url, sound, 16 * 1024**2):
+                return False
+        result = await render_photo_sound(photo, sound, video, max_bytes=MAX_FILE_SIZE)
+        if result is None:
+            return False
+        common = {
+            "caption": bm.captions(settings.get("captions", "on"), info.description, bot_url),
+            "parse_mode": "HTML",
+            "allow_sending_without_reply": True,
+            "reply_markup": kb.return_video_info_keyboard(
+                info.views, info.likes, info.comments, info.shares, info.music_play_url,
+                source_url, settings, audio_callback_data=audio_callback_data, lang=lang,
+                has_video=True, platform="tiktok",
+            ),
+        }
+        if as_document:
+            await message.answer_document(document=FSInputFile(video), **common)
+        else:
+            await message.answer_video(
+                video=FSInputFile(video), width=result.width, height=result.height,
+                duration=result.duration, supports_streaming=True, **common,
+            )
+        return True
 
 
 async def process_tiktok_profile(
