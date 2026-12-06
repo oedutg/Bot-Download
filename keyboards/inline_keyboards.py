@@ -56,13 +56,18 @@ def start_keyboard(
     txt_settings = "⚙️ Configurações" if is_pt else "⚙️ Settings"
     txt_share = "🚀 Compartilhar bot" if is_pt else "🚀 Share bot"
     txt_add = "➕ Adicionar a grupo" if is_pt else "➕ Add to group"
+    inline_style = (
+        {"style": "primary"} if "style" in InlineKeyboardButton.model_fields else {}
+    )
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text=txt_inline, switch_inline_query_current_chat=""
+                    text=txt_inline, switch_inline_query_current_chat="", **inline_style,
                 ),
+            ],
+            [
                 InlineKeyboardButton(
                     text=txt_settings, callback_data="back_to_settings"
                 ),
