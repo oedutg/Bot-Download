@@ -1,6 +1,7 @@
 import asyncio
 import os
 import re
+from tempfile import TemporaryDirectory
 import html
 from typing import Optional
 
@@ -122,6 +123,7 @@ async def handle_twitter_message(message: types.Message, **kwargs):
 
     status_message = None
     local_files_to_clean = []
+    request_files = None
 
     try:
         request_lease = await claim_message_request(message, service="twitter", url=url)
@@ -139,7 +141,9 @@ async def handle_twitter_message(message: types.Message, **kwargs):
             allow_sending_without_reply=True,
         )
 
-        media_result = await download_twitter_media(url, output_dir=OUTPUT_DIR)
+        os.makedirs(OUTPUT_DIR, exist_ok=True)
+        request_files = TemporaryDirectory(prefix="twitter-request-", dir=OUTPUT_DIR, ignore_cleanup_errors=True)
+        media_result = await download_twitter_media(url, output_dir=request_files.name)
         if not media_result or not media_result.media_list:
             if status_message:
                 await safe_delete_message(status_message)
@@ -285,8 +289,12 @@ async def handle_twitter_message(message: types.Message, **kwargs):
         await react_to_message(message, "👎", business_id=business_id)
         await handle_download_error(message, business_id=business_id)
     finally:
-        if request_lease is not None:
-            request_lease.finish()
+        try:
+            if request_files is not None:
+                request_files.cleanup()
+        finally:
+            if request_lease is not None:
+                request_lease.finish()
 
 
 @router.inline_query(F.query.regexp(_TWITTER_LINK_REGEX))

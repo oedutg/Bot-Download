@@ -56,13 +56,18 @@ def start_keyboard(
     txt_settings = "⚙️ Configurações" if is_pt else "⚙️ Settings"
     txt_share = "🚀 Compartilhar bot" if is_pt else "🚀 Share bot"
     txt_add = "➕ Adicionar a grupo" if is_pt else "➕ Add to group"
+    inline_style = (
+        {"style": "primary"} if "style" in InlineKeyboardButton.model_fields else {}
+    )
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text=txt_inline, switch_inline_query_current_chat=""
+                    text=txt_inline, switch_inline_query_current_chat="", **inline_style,
                 ),
+            ],
+            [
                 InlineKeyboardButton(
                     text=txt_settings, callback_data="back_to_settings"
                 ),
@@ -212,7 +217,14 @@ def return_field_keyboard(
     if field == "video_quality":
         current = val or "best"
         lbl_best = "Melhor (1080p+)" if is_pt else "Best (1080p+)"
-        lbl_bal = "Equilibrada (720p)" if is_pt else "Balanced (720p)"
+        lbl_bal = (
+            "Equilibrada (720p) · Recomendada"
+            if is_pt else "Balanced (720p) · Recommended"
+        )
+        # Keep the recommendation readable even with an older aiogram.
+        balanced_style = (
+            {"style": "primary"} if "style" in InlineKeyboardButton.model_fields else {}
+        )
         lbl_sav = "Econômica (480p)" if is_pt else "Data Saver (480p)"
 
         opt_best = f"✅ 🏆 {lbl_best}" if current == "best" else f"🏆 {lbl_best}"
@@ -227,7 +239,8 @@ def return_field_keyboard(
             ],
             [
                 InlineKeyboardButton(
-                    text=opt_bal, callback_data="setting:video_quality:balanced"
+                    text=opt_bal, callback_data="setting:video_quality:balanced",
+                    **balanced_style,
                 )
             ],
             [

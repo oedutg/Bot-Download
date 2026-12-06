@@ -13,7 +13,6 @@ from services.logger import logger as logging
 
 logger = logging.bind(service="deezer")
 
-DEEZER_ARL = "b0cd1039d707c6f1ead964aba72992a4f662072cc6300433ae20ffe7591c980a96b16c998bcebeef31f2d72c4fd37a8aa12383328bfe159395188bf0011406ba157e2ef923298a788c498f85bdd79c94bb4a95096458f96d7cddc66a18911393"
 
 
 @dataclass
@@ -65,14 +64,40 @@ def _extract_track_metadata(file_path: str) -> DeezerTrack:
     )
 
 
-async def download_deezer_track(url: str, output_dir: str) -> Optional[DeezerTrack]:
-    os.makedirs(output_dir, exist_ok=True)
+def _prepare_deemix_session(config_dir: str) -> bool:
+    """Use a local session, or provision it from the environment without logging it."""
+    path = os.path.join(config_dir, ".arl")
+    arl = os.getenv("DEEZER_ARL", "").strip()
+    tmp = None
+    try:
+        if not arl:
+            return os.path.isfile(path) and os.path.getsize(path) > 0
+        if len(arl) > 4096 or any(c.isspace() for c in arl):
+            return False
+        os.makedirs(config_dir, mode=0o700, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=config_dir, delete=False) as f:
+            tmp = f.name
+            f.write(arl)
+        os.replace(tmp, path)
+        tmp = None
+        return True
+    except OSError:
+        return False
+    finally:
+        if tmp:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
+
+async def download_deezer_track(url: str, output_dir: str) -> Optional[DeezerTrack]:
     home_dir = os.path.expanduser("~")
-    deemix_cfg_dir = os.path.join(home_dir, ".config", "deemix")
-    os.makedirs(deemix_cfg_dir, exist_ok=True)
-    with open(os.path.join(deemix_cfg_dir, ".arl"), "w") as f:
-        f.write(DEEZER_ARL)
+    config_home = os.getenv("XDG_CONFIG_HOME") or os.path.join(home_dir, ".config")
+    if not _prepare_deemix_session(os.path.join(config_home, "deemix")):
+        logger.warning("Deezer session is unavailable")
+        return None
+    os.makedirs(output_dir, exist_ok=True)
 
     start_time = time.time() - 2
     task_dir = tempfile.mkdtemp(prefix="dz_dl_")
@@ -92,7 +117,7 @@ async def download_deezer_track(url: str, output_dir: str) -> Optional[DeezerTra
     )
 
     try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=180)
+        await asyncio.wait_for(proc.communicate(), timeout=180)
     except asyncio.TimeoutError:
         try:
             proc.kill()
@@ -102,11 +127,8 @@ async def download_deezer_track(url: str, output_dir: str) -> Optional[DeezerTra
         logger.error(f"Timeout ao baixar Deezer: {url}")
         return None
 
-    stdout_str = stdout.decode(errors="ignore") if stdout else ""
-    stderr_str = stderr.decode(errors="ignore") if stderr else ""
-
     if proc.returncode != 0:
-        logger.error(f"Falha deemix (code={proc.returncode}): {stderr_str or stdout_str}")
+        logger.error("Falha deemix (code=%s)", proc.returncode)
         shutil.rmtree(task_dir, ignore_errors=True)
         return None
 
@@ -136,7 +158,7 @@ async def download_deezer_track(url: str, output_dir: str) -> Optional[DeezerTra
                         pass
 
     if not found_files:
-        logger.error(f"Nenhum arquivo de áudio localizado após download. Log deemix: {stdout_str}")
+        logger.error("Nenhum arquivo de áudio localizado após download do Deezer")
         shutil.rmtree(task_dir, ignore_errors=True)
         return None
 
