@@ -12,9 +12,11 @@ def test_start_keyboard_keeps_existing_actions_and_opens_help():
     keyboard = commands._help_keyboard("start", "SaveVidDLBot", "pt-BR")
     rows = keyboard.inline_keyboard
     assert rows[0][0].callback_data == "help_menu:help"
+    assert len(rows[1]) == 1
     assert rows[1][0].switch_inline_query_current_chat == ""
-    assert rows[1][1].callback_data == "back_to_settings"
-    assert all(button.url for button in rows[2])
+    assert rows[1][0].style == "primary"
+    assert rows[2][0].callback_data == "back_to_settings"
+    assert all(button.url for button in rows[3])
 
 
 def test_help_keyboard_lists_sections_and_links_back():
