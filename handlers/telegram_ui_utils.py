@@ -2,7 +2,6 @@ import secrets
 from utils.download_errors import best_failure, classify_failure, diagnostic_failure, platform_name
 from i18n import bind_locale as _bind_locale
 from i18n import t as _t
-import httpx
 from app_context import db
 import asyncio
 import os
@@ -169,7 +168,7 @@ async def _send_with_reaction(
     emoji: Optional[str] = None,
     business_id: Optional[int] = None,
     skip_if_business: bool = True,
-    method: str = "reply",
+    method: str = "answer",
     **kwargs: Any,
 ) -> None:
     if emoji:
@@ -180,38 +179,40 @@ async def _send_with_reaction(
             skip_if_business=skip_if_business,
         )
 
-    # Mensagens Efemeras Nativas (Bot API 10.2)
-    is_group = message.chat and message.chat.type in ["group", "supergroup"]
-    user_id = message.from_user.id if message.from_user else None
+    chat = getattr(message, "chat", None)
+    sender = getattr(message, "from_user", None)
+    user_id = getattr(sender, "id", None)
+    is_group = getattr(chat, "type", None) in (ChatType.GROUP, ChatType.SUPERGROUP)
+    resolved_business_id = business_id or getattr(message, "business_connection_id", None)
 
-    if is_group and user_id and not business_id:
+    # Error notices must survive deletion of the original link, including
+    # callers that still request a reply explicitly.
+    safe_method = method.replace("reply", "answer", 1) if method.startswith("reply") else method
+    kwargs.pop("reply_to_message_id", None)
+    kwargs.pop("reply_parameters", None)
+    kwargs.pop("allow_sending_without_reply", None)
+
+    if is_group and user_id and not resolved_business_id and safe_method == "answer":
+        private_options = dict(kwargs)
+        private_options["ephemeral_message_parameters"] = (
+            types.EphemeralMessageParameters(receiver_user_id=user_id)
+        )
         try:
-            bot_token = message.bot.token
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                payload = {
-                    "chat_id": message.chat.id,
-                    "text": text,
-                    "receiver_user_id": user_id,
-                    "parse_mode": kwargs.get("parse_mode", "HTML"),
-                    "reply_parameters": {
-                        "message_id": message.message_id
-                    }
-                }
-                res = await client.post(
-                    f"https://api.telegram.org/bot{bot_token}/sendMessage",
-                    json=payload
-                )
-                data = res.json()
-                if data.get("ok"):
-                    return
-                else:
-                    print("[EFÊMERO API RESPOSTA]:", data)
-        except Exception as exc:
-            print("[EFÊMERO EXCEÇÃO]:", exc)
+            await message.answer(text, **private_options)
+            return
+        except TelegramBadRequest:
+            # The API rejected the request definitively. Keep the original
+            # public fallback for installations without ephemeral support.
+            logging.debug("Telegram rejected ephemeral download notice")
+        except TelegramAPIError as exc:
+            # An ambiguous delivery failure must not duplicate a private
+            # notice in public. Never log the response body or request URL.
+            logging.warning("Ephemeral download notice failed: %s", type(exc).__name__)
+            return
 
-    responder = getattr(message, method, None)
+    responder = getattr(message, safe_method, None)
     if not responder:
-        raise AttributeError(f"Message object has no method '{method}'")
+        raise AttributeError(f"Message object has no method '{safe_method}'")
 
     try:
         await responder(text, **kwargs)
@@ -237,7 +238,7 @@ async def handle_download_error(
     emoji: str = "👎",
     business_id: Optional[int] = None,
     skip_if_business: bool = True,
-    method: str = "reply",
+    method: str = "answer",
     lang: Optional[str] = None,
     error: Exception | None = None,
     reason: str | None = None,
@@ -276,7 +277,7 @@ async def handle_video_too_large(
     *,
     business_id: Optional[int] = None,
     skip_if_business: bool = True,
-    method: str = "reply",
+    method: str = "answer",
     lang: Optional[str] = None,
     **kwargs: Any,
 ) -> None:
@@ -304,7 +305,7 @@ async def handle_download_backpressure_error(
     """Handle download queue/rate-limit errors with consistent UX."""
     if isinstance(exc, DownloadRateLimitError):
         if show_service_status:
-            await message.reply(build_rate_limit_text(exc.retry_after), allow_sending_without_reply=True)
+            await message.answer(build_rate_limit_text(exc.retry_after))
         else:
             await handle_download_error(
                 message, business_id=message.business_connection_id
@@ -312,7 +313,7 @@ async def handle_download_backpressure_error(
         return
     if isinstance(exc, DownloadQueueBusyError):
         if show_service_status:
-            await message.reply(build_queue_busy_text(exc.position), allow_sending_without_reply=True)
+            await message.answer(build_queue_busy_text(exc.position))
         else:
             await handle_download_error(
                 message, business_id=message.business_connection_id
@@ -322,7 +323,7 @@ async def handle_download_backpressure_error(
         if too_large_handler is not None:
             await too_large_handler()
         elif too_large_text is not None:
-            await message.reply(too_large_text, allow_sending_without_reply=True)
+            await message.answer(too_large_text)
         else:
             await handle_video_too_large(
                 message, business_id=message.business_connection_id

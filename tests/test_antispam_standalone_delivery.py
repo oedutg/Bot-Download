@@ -81,7 +81,20 @@ class TestStandaloneDeliveryAfterLinkDeletion(unittest.TestCase):
         code = (ROOT / "handlers/telegram_ui_utils.py").read_text(encoding="utf-8")
         self.assertIn('method: str = "answer"', code)
         self.assertIn('safe_method = method.replace("reply", "answer"', code)
-        self.assertNotIn('"reply_parameters"', code)
+        # A reference may be mentioned solely to strip a legacy caller's kwargs.
+        # The runtime tests also verify that the outbound method omits it.
+        tree = ast.parse(code)
+        uses = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and node.value == "reply_parameters"
+        ]
+        drops = [
+            node.args[0] for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "pop" and isinstance(node.func.value, ast.Name)
+            and node.func.value.id == "kwargs" and node.args
+        ]
+        self.assertTrue(all(node in drops for node in uses))
 
 
 if __name__ == "__main__":
