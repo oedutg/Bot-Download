@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 from typing import Callable, Optional
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 from html import unescape
@@ -21,6 +22,7 @@ from html import unescape
 from services.logger import logger as logging
 
 logging = logging.bind(service="facebook_media")
+FACEBOOK_BROWSER_ALBUM_MAX = 30
 
 def _is_facebook_url(url: str) -> bool:
     """Match actual Facebook domains, not domains containing facebook.com."""
@@ -478,7 +480,12 @@ async def _download_facebook_profile_post_photos(
     record = await _facebook_profile_post_metadata(url, browser_profile)
 
     requested = _facebook_profile_post_id(url)
-    if browser_profile and requested and os.getenv("FACEBOOK_ALBUM_BROWSER", "").strip() == "1":
+    bound = record if record and record.get("source_post_id") == requested else None
+    known = tuple(bound["ids"]) if bound else ()
+    # A confirmed single-photo post needs no album discovery. Otherwise an
+    # unrelated carousel visible on its page could conflict with that photo.
+    if (browser_profile and requested and len(known) != 1
+            and os.getenv("FACEBOOK_ALBUM_BROWSER", "").strip() == "1"):
         visible = await _fb85_chrome_post_photos(url)
         if len(visible) >= 2:
             album = f"pcb.{requested}"
@@ -486,8 +493,6 @@ async def _download_facebook_profile_post_photos(
             cap = FACEBOOK_BROWSER_ALBUM_MAX
             data = await _fb85_gallery_json(set_url, browser_profile, timeout=75, max_items=cap)
             verified = _fb85_album_route_ids(data, album, (), allow_capped_tail=True, max_items=cap)
-            bound = record if record and record.get("source_post_id") == requested else None
-            known = tuple(str(i) for i in bound.get("ids", ())) if bound else ()
             if (verified and verified[:len(visible)] == visible
                     and (not known or verified[:len(known)] == known)):
                 result = await _fb85_download_verified_set(
@@ -504,17 +509,16 @@ async def _download_facebook_profile_post_photos(
                         result.facebook_album_truncated = bool(nxt and nxt not in verified)
                     logging.info("Facebook Chrome route recovered %s verified photos", len(verified))
                     return result
-    if not record or record.get("source_post_id") != _facebook_profile_post_id(url):
+    if not bound:
         logging.warning("Facebook profile post lacked post-bound metadata")
         return None
-    ids = record["ids"]
-    if not 1 <= len(ids) <= 10 or len(set(ids)) != len(ids):
+    ids = known
+    if (not 1 <= len(ids) <= 10 or len(set(ids)) != len(ids)
+            or not all(re.fullmatch(r"[0-9]+", str(photo_id)) for photo_id in ids)):
         return None
     combined = None
     items = []
     for photo_id in ids:
-        if not str(photo_id).isdigit():
-            return None
         # Separate directories avoid accumulating earlier photos on album reads.
         photo_dir = os.path.join(output_dir, f"post-photo-{photo_id}")
         os.makedirs(photo_dir, exist_ok=True)
@@ -526,10 +530,15 @@ async def _download_facebook_profile_post_photos(
         if not result or len(result.media_list) != 1:
             return None
         item = result.media_list[0]
-        if (item.type != "photo" or not os.path.isfile(item.url)
-                or os.path.splitext(os.path.basename(item.url))[0] != photo_id):
+        # The independently verified photo ID is necessary but not sufficient:
+        # the downloader must also produce a nonempty image-shaped local file.
+        photo_path = Path(item.url)
+        if (item.type != "photo" or photo_path.stem != photo_id
+                or photo_path.suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}):
             return None
         try:
+            if not photo_path.is_file() or photo_path.stat().st_size == 0:
+                return None
             with open(item.url + ".json", encoding="utf-8") as stream:
                 metadata = json.load(stream)
         except (OSError, ValueError):
@@ -545,7 +554,7 @@ async def _download_facebook_profile_post_photos(
         item.index = index
     # Blank is deliberate when no post-bound message was found. Do not fall
     # back to a different photo owner's caption or a generic page text node.
-    combined.description = record["description"]
+    combined.description = bound["description"]
     logging.info("Facebook photos verified against requested post object")
     return combined
 
@@ -895,8 +904,6 @@ async def download_facebook_media(
 
 
 
-import asyncio, json, os, re, signal
-FACEBOOK_BROWSER_ALBUM_MAX = 30
 
 
 async def _fb85_gallery_json(url: str, browser_profile: Optional[str], *, timeout=75, max_items=10):
@@ -1069,6 +1076,8 @@ async def _fb85_download_verified_set(
         return None
     positions = {ident: i for i, ident in enumerate(expected_ids)}
     result.media_list.sort(key=lambda item: positions[os.path.splitext(os.path.basename(item.url))[0]])
+    for index, item in enumerate(result.media_list):
+        item.index = index
     result.description = description
     return result
 
