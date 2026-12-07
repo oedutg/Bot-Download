@@ -46,11 +46,11 @@ _MISSING_REPLY_ERRORS = (
 
 
 def _is_missing_reply(error: TelegramBadRequest) -> bool:
-    return any(token in str(error).lower() for token in _MISSING_REPLY_ERRORS)
+    return any(token in error.message.lower() for token in _MISSING_REPLY_ERRORS)
 
 
 class DeletedReplyFallbackMiddleware(BaseRequestMiddleware):
-    """Attempt the original reply, then ONE unthreaded send if its target is gone.
+    """Attempt the original reply, then ONE send without the reply reference if its target is gone.
 
     The retry preserves chat_id, media, caption, keyboard, business connection,
     forum topic and all other method parameters. There is no extra download

@@ -50,25 +50,39 @@ def is_incoming_message(node: ast.AST) -> bool:
 
 
 class TestStandaloneDeliveryAfterLinkDeletion(unittest.TestCase):
-    def test_no_media_or_notice_sends_reply_to_incoming_message(self):
+    def test_all_source_replies_use_methods_protected_by_deleted_reply_middleware(self):
+        # The old ban on reply shortcuts predated a shared session middleware.
+        # Audit every shortcut or explicit reference against its send allowlist.
+        middleware = ast.parse(
+            (ROOT / "services/runtime/telegram_deleted_reply.py").read_text(encoding="utf-8")
+        )
+        supported = next(
+            ast.literal_eval(node.value.args[0])
+            for node in middleware.body
+            if isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "_REPLYABLE_SEND_METHODS" for t in node.targets)
+        )
+
+        def telegram_method(name):
+            suffix = name.partition("_")[2]
+            return "Send" + ("".join(piece.capitalize() for piece in suffix.split("_")) or "Message")
+
         for name in DOWNLOAD_MODULES:
             source = (ROOT / name).read_text(encoding="utf-8")
+            self.assertNotIn("api.telegram.org/bot", source, f"{name} bypasses the shared Telegram session")
             tree = ast.parse(source, filename=name)
-            bad = []
             for node in ast.walk(tree):
-                if (
-                    isinstance(node, ast.Attribute)
-                    and is_incoming_message(node.value)
-                    and (node.attr == "reply" or node.attr.startswith("reply_"))
-                    and node.attr != "reply_to_message"
+                if isinstance(node, ast.Attribute) and is_incoming_message(node.value):
+                    if node.attr == "reply" or (
+                        node.attr.startswith("reply_") and node.attr != "reply_to_message"
+                    ):
+                        self.assertIn(telegram_method(node.attr), supported, f"{name}:{node.lineno}")
+                if isinstance(node, ast.Call) and any(
+                    kw.arg in {"reply_parameters", "reply_to_message_id"} for kw in node.keywords
                 ):
-                    bad.append((node.lineno, node.attr))
-                if (
-                    isinstance(node, ast.keyword)
-                    and node.arg in ("reply_to_message_id", "reply_parameters")
-                ):
-                    bad.append((node.value.lineno, node.arg))
-            self.assertEqual([], bad, f"{name} still depends on source-message replies")
+                    self.assertIsInstance(node.func, ast.Attribute, f"{name}:{node.lineno}")
+                    self.assertTrue(node.func.attr.startswith(("answer", "reply", "send_")), f"{name}:{node.lineno}")
+                    self.assertIn(telegram_method(node.func.attr), supported, f"{name}:{node.lineno}")
 
     def test_shared_media_sender_does_not_attach_deleted_message_id(self):
         code = (ROOT / "services/media/delivery.py").read_text(encoding="utf-8")

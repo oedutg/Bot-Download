@@ -141,6 +141,18 @@ def _file_id_entries(sent) -> list[dict]:
     return found
 
 
+async def _send_facebook_album(message: types.Message, album: list) -> list:
+    sent = []
+    for index, group in enumerate(facebook_album_batches(album)):
+        send_options = {}
+        if index == 0:
+            send_options["reply_parameters"] = types.ReplyParameters(
+                message_id=message.message_id, allow_sending_without_reply=True,
+            )
+        sent.extend(await message.answer_media_group(media=group, **send_options))
+    return sent
+
+
 async def _send_cached(message: types.Message, cache: dict,
                        keyboard: InlineKeyboardMarkup, settings: dict,
                        bot_url: str):
@@ -181,12 +193,10 @@ async def _send_cached(message: types.Message, cache: dict,
             media=entry["file_id"], caption=item_caption,
             parse_mode=ParseMode.HTML,
         ))
-    sent = await message.answer_media_group(reply_to_message_id=message.message_id,
-        media=album, allow_sending_without_reply=True,
-    )
     # Telegram doesn't support inline buttons on media groups. The user
     # opted to omit an extra source-link message after a Facebook album.
-    return sent
+    return await _send_facebook_album(message, album)
+
 
 
 async def _create_callback_token(
@@ -691,11 +701,7 @@ async def process_facebook_link(
                     album.append(InputMediaPhoto(
                         media=file, caption=item_caption, parse_mode=ParseMode.HTML,
                     ))
-            sent_media = []
-            for group in facebook_album_batches(album):
-                sent_media.extend(await message.answer_media_group(
-                    media=group, reply_to_message_id=message.message_id, allow_sending_without_reply=True,
-                ))
+            sent_media = await _send_facebook_album(message, album)
             # Album has no inline keyboard; no extra source-link message.
 
         # Cache only the proven scope: anonymous/public or authenticated/owner.

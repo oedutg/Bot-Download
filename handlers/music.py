@@ -5,13 +5,13 @@ import os
 import uuid
 from urllib.parse import quote
 
-import httpx
 from aiogram import F, Router, types
 from aiogram.enums import ChatAction, ChatType, ParseMode
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app_context import bot, db
-from config import BOT_TOKEN, OUTPUT_DIR
+from config import OUTPUT_DIR
 from handlers.utils import load_user_settings
 from services.logger import logger as logging
 from services.music_recognition import reconhecer_musica_do_video
@@ -53,38 +53,28 @@ async def _delete_message_after_delay(msg: types.Message, delay: int = 8):
 
 
 async def _send_ephemeral_group_error(
-    chat_id: int,
+    message: types.Message,
     text: str,
     user_id: int,
-    message_id: int,
     callback_query_id: str | None = None,
 ) -> bool:
-    """Envia mensagem efêmera no grupo com a tag visível só para o usuário."""
+    """Handle the group notice privately unless Telegram explicitly rejects it."""
     try:
-        bot_token = getattr(bot, "token", None) or BOT_TOKEN
-        payload = {
-            "chat_id": chat_id,
-            "text": text,
-            "parse_mode": "HTML",
-            "receiver_user_id": user_id,
-            "reply_parameters": {"message_id": message_id},
-        }
-        if callback_query_id:
-            payload["callback_query_id"] = callback_query_id
-
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            res = await client.post(
-                f"https://api.telegram.org/bot{bot_token}/sendMessage",
-                json=payload,
-            )
-            data = res.json()
-            if data.get("ok"):
-                return True
-            else:
-                logger.warning("[EFÊMERO API RESPOSTA]: %s", data)
-    except Exception as exc:
-        logger.warning("[EFÊMERO EXCEÇÃO]: %s", exc)
-    return False
+        await message.answer(
+            text,
+            parse_mode=ParseMode.HTML,
+            ephemeral_message_parameters=types.EphemeralMessageParameters(
+                receiver_user_id=user_id, callback_query_id=callback_query_id,
+            ),
+        )
+        return True
+    except TelegramBadRequest:
+        logger.debug("Telegram rejected the ephemeral music notice")
+        return False
+    except TelegramAPIError as exc:
+        # An ambiguous response must not cause a second, public copy.
+        logger.warning("Ephemeral music notice failed: %s", type(exc).__name__)
+        return True
 
 
 async def _resolve_local_or_download_file(video: types.Video, temp_dest: str) -> tuple[str, bool]:
@@ -191,14 +181,13 @@ async def callback_identify_music(callback: types.CallbackQuery):
             sent_ephemeral = False
             if is_group:
                 sent_ephemeral = await _send_ephemeral_group_error(
-                    chat_id=message.chat.id,
+                    message=message,
                     text=msg_not_found,
                     user_id=user_id,
-                    message_id=message.message_id,
                     callback_query_id=callback.id,
                 )
             if not sent_ephemeral:
-                err_msg = await message.reply(msg_not_found, parse_mode=ParseMode.HTML)
+                err_msg = await message.answer(msg_not_found, parse_mode=ParseMode.HTML)
                 asyncio.create_task(_delete_message_after_delay(err_msg, delay=8))
 
     except Exception as exc:
@@ -209,14 +198,13 @@ async def callback_identify_music(callback: types.CallbackQuery):
         sent_ephemeral = False
         if is_group:
             sent_ephemeral = await _send_ephemeral_group_error(
-                chat_id=message.chat.id,
+                message=message,
                 text=err_generic,
                 user_id=user_id,
-                message_id=message.message_id,
                 callback_query_id=callback.id,
             )
         if not sent_ephemeral:
-            err_msg = await message.reply(err_generic)
+            err_msg = await message.answer(err_generic)
             asyncio.create_task(_delete_message_after_delay(err_msg, delay=8))
     finally:
         if should_cleanup and resolved_path and os.path.exists(resolved_path):
