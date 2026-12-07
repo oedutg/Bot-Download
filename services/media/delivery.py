@@ -254,8 +254,8 @@ def make_video_or_document_senders(
     Callable[[types.Message], str | None],
 ]:
     """Build the (send_cached, send_downloaded, extract_file_id) triple shared
-    by the single-video message flows: as_document switches reply_document
-    (with disable_content_type_detection) vs reply_video, and a cached send
+    by the single-video message flows: as_document switches answer_document
+    (with disable_content_type_detection) vs answer_video, and a cached send
     that hits TelegramBadRequest resolves to None so the flow re-downloads."""
 
     async def send_cached(file_id: str) -> types.Message | None:
@@ -267,17 +267,15 @@ def make_video_or_document_senders(
         )
         try:
             if as_document:
-                return await message.reply_document(
+                return await message.answer_document(
                     document=file_id,
-                    allow_sending_without_reply=True,
                     caption=caption,
                     reply_markup=reply_markup_fn(),
                     parse_mode=parse_mode or "HTML",
                     disable_content_type_detection=True,
                 )
-            return await message.reply_video(
+            return await message.answer_video(
                 video=file_id,
-                allow_sending_without_reply=True,
                 caption=caption,
                 reply_markup=reply_markup_fn(),
                 parse_mode=parse_mode or "HTML",
@@ -287,9 +285,8 @@ def make_video_or_document_senders(
 
     async def send_downloaded(path: str) -> types.Message:
         if as_document:
-            return await message.reply_document(
+            return await message.answer_document(
                 document=FSInputFile(path),
-                allow_sending_without_reply=True,
                 caption=caption,
                 reply_markup=reply_markup_fn(),
                 parse_mode=parse_mode or "HTML",
@@ -297,9 +294,8 @@ def make_video_or_document_senders(
             )
         video_kwargs, thumb_path = await build_video_send_kwargs(path)
         try:
-            return await message.reply_video(
+            return await message.answer_video(
                 video=FSInputFile(path),
-                allow_sending_without_reply=True,
                 caption=caption,
                 reply_markup=reply_markup_fn(),
                 parse_mode=parse_mode or "HTML",
@@ -389,59 +385,69 @@ async def send_cached_media_entries(
 
     if len(entries) > 1:
         last_sent_message = None
-        for offset in range(0, len(entries), 10):
-            batch = entries[offset:offset + 10]
+        offset = 0
+        while offset < len(entries):
+            remaining = len(entries) - offset
+            # Telegram albums require 2–10 items. Leave two for the last
+            # group when there would otherwise be a lone item.
+            size = 9 if remaining == 11 else min(remaining, 10)
+            batch = entries[offset : offset + size]
             video_kwargs_by_index: dict[int, dict[str, Any]] = {}
-            if not as_document:
-                video_indexes = [
-                    index
-                    for index, entry in enumerate(batch)
-                    if str(entry[kind_key]) == "video"
-                ]
-                if video_indexes:
-                    results = await asyncio.gather(*(
-                        build_video_send_kwargs(str(batch[index].get(path_key)) if batch[index].get(path_key) else None)
-                        for index in video_indexes
-                    ))
-                    kwargs_list = [
-                        res[0] if isinstance(res, (tuple, list)) else (res or {})
-                        for res in results
-                    ]
-                    video_kwargs_by_index = dict(zip(video_indexes, kwargs_list))
+            thumbnails: set[str] = set()
 
-            media_group = MediaGroupBuilder()
-            for index, entry in enumerate(batch):
-                media_kind = str(entry[kind_key])
-                media_ref = resolve_media_input(
-                    entry,
-                    file_id_key=file_id_key,
-                    path_key=path_key,
-                    url_key=url_key,
-                )
-                
-                # Coloca a legenda no primeiro item do primeiro lote
-                item_caption = caption if (offset == 0 and index == 0) else None
+            async def probe_video(index: int, entry: dict[str, Any]) -> None:
+                path = entry.get(path_key)
+                kwargs, thumbnail = await build_video_send_kwargs(str(path) if path else None)
+                video_kwargs_by_index[index] = kwargs
+                if thumbnail:
+                    thumbnails.add(thumbnail)
 
-                if as_document:
-                    media_group.add_document(media=media_ref, caption=item_caption, parse_mode=parse_mode or "HTML")
-                elif media_kind == "video":
-                    v_kwargs = video_kwargs_by_index.get(index, {})
-                    media_group.add_video(
-                        media=media_ref,
-                        caption=item_caption,
-                        parse_mode=parse_mode or "HTML",
-                        **v_kwargs,
+            try:
+                if not as_document:
+                    probe_results = await asyncio.gather(*(
+                        probe_video(index, entry)
+                        for index, entry in enumerate(batch)
+                        if str(entry[kind_key]) == "video"
+                    ), return_exceptions=True)
+                    for result in probe_results:
+                        if isinstance(result, BaseException):
+                            raise result
+
+                media_group = MediaGroupBuilder()
+                for index, entry in enumerate(batch):
+                    media_kind = str(entry[kind_key])
+                    media_ref = resolve_media_input(
+                        entry, file_id_key=file_id_key, path_key=path_key, url_key=url_key,
                     )
-                else:
-                    media_group.add_photo(media=media_ref, caption=item_caption, parse_mode=parse_mode or "HTML")
+                    item_caption = caption if offset == 0 and index == 0 else None
+                    item_options = {"caption": item_caption, "parse_mode": parse_mode or "HTML"}
+                    if as_document:
+                        media_group.add_document(media=media_ref, **item_options)
+                    elif media_kind == "video":
+                        media_group.add_video(media=media_ref, **item_options, **video_kwargs_by_index[index])
+                    else:
+                        media_group.add_photo(media=media_ref, **item_options)
 
-            send_kwargs = {"media": media_group.build()}
-            if offset == 0:
-                send_kwargs["reply_to_message_id"] = message.message_id
+                send_kwargs: dict[str, Any] = {"media": media_group.build()}
+                if offset == 0:
+                    send_kwargs["reply_parameters"] = types.ReplyParameters(
+                        message_id=message.message_id, allow_sending_without_reply=True,
+                    )
+                sent_group = await message.answer_media_group(**send_kwargs)
+            finally:
+                for thumbnail in thumbnails:
+                    try:
+                        Path(thumbnail).unlink(missing_ok=True)
+                    except OSError:
+                        logging.warning("Could not remove generated album thumbnail")
 
-            sent_group = await message.answer_media_group(**send_kwargs)
-            last_sent_message = sent_group[-1] if sent_group else None
+            if len(sent_group) != len(batch):
+                # Do not cache any IDs against potentially mismatched entries,
+                # or resend items Telegram might already have delivered.
+                logging.warning("Telegram returned an unexpected number of album messages")
+                return sent_group[-1] if sent_group else last_sent_message
 
+            last_sent_message = sent_group[-1]
             await asyncio.gather(*(
                 _cache_sent_entry(
                     db_service,
@@ -453,8 +459,7 @@ async def send_cached_media_entries(
                 )
                 for sent_msg, entry in zip(sent_group, batch)
             ))
-
-
+            offset += size
 
         return last_sent_message
 
