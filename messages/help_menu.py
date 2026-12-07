@@ -124,7 +124,11 @@ def help_text(page: str, lang: str | None, username: str | None, limit: int, *, 
         if page == "audio":
             blocks.append(_block(f"{_icon('Deezer')} Deezer", platform_text["deezer_note"]))
             if audible:
-                blocks.append(_block("🎧 Audible", copy["audible"].removeprefix("\n")))
+                # The catalogs keep the original list heading for older layouts.
+                # The expandable layout already provides it.
+                audible_copy = copy["audible"].strip()
+                heading = "• <b>Audible</b> — "
+                blocks.append(_block("🎧 Audible", audible_copy.removeprefix(heading)))
         body = "\n\n".join(blocks)
     return f"<b>{title}</b>\n\n" + body.format(
         username=escape(username or "SaveVidDLBot"), limit=limit

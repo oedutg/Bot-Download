@@ -38,10 +38,12 @@ async def test_maybe_delete_user_message_handles_error(monkeypatch):
     )
     monkeypatch.setattr(telegram_ui_utils, "TelegramAPIError", DummyTelegramError)
 
+    monkeypatch.setattr(telegram_ui_utils, "_resolve_user_lang", AsyncMock(return_value="pt"))
+
     result = await utils.maybe_delete_user_message(message, "on")
 
     assert result is False
-    message.answer.assert_awaited_once_with(bm.delete_permission_warning())
+    message.answer.assert_awaited_once_with(bm.delete_permission_warning(lang="pt"))
 
 
 @pytest.mark.asyncio

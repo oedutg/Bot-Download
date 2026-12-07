@@ -120,7 +120,7 @@ async def test_send_inline_youtube_video_generic_error_resets_request():
     assert request is not None
     assert request.state == "pending"
     last_call = edits.await_args_list[-1]
-    assert last_call.args[2] == bm.something_went_wrong()
+    assert last_call.args[2] == bm.something_went_wrong(lang="pt")
     assert last_call.kwargs["reply_markup"] is not None
 
 
@@ -168,5 +168,5 @@ async def test_send_inline_youtube_music_generic_error_resets_request():
     assert request is not None
     assert request.state == "pending"
     last_call = edit_inline_text.await_args_list[-1]
-    assert last_call.args[2] == bm.something_went_wrong()
+    assert last_call.args[2] == bm.something_went_wrong(lang="pt")
     assert last_call.kwargs["reply_markup"] is not None

@@ -51,10 +51,14 @@ def test_create_app_builds_explicit_application_container(monkeypatch):
 
 def test_create_app_applies_session_limit(monkeypatch):
     captured: dict[str, object] = {}
+    middleware = []
 
     class FakeSession:
         def __init__(self, **kwargs):
             captured.update(kwargs)
+
+        def middleware(self, handler):
+            middleware.append(type(handler))
 
         async def close(self):
             return None
@@ -81,3 +85,4 @@ def test_create_app_applies_session_limit(monkeypatch):
 
     assert captured["limit"] == 321
     assert app.session is app.bot.session
+    assert middleware == [main.DeletedReplyFallbackMiddleware, main.TelegramRateLimitMiddleware]

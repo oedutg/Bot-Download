@@ -229,7 +229,7 @@ async def _process_batch_links_parallel(
                 await item.deliver(data)
             except Exception:
                 logging.exception("Batch link failed: service=%s", item.service)
-                await message.reply(bm.something_went_wrong(lang=user_lang), allow_sending_without_reply=True)
+                await message.answer(bm.something_went_wrong(lang=user_lang))
 
     await asyncio.gather(*(run_one(item) for item in items))
 

@@ -891,7 +891,10 @@ async def test_send_inline_tiktok_video_callback_requires_inline_message_id():
 
 
 @pytest.mark.asyncio
-async def test_send_inline_tiktok_video_callback_reports_already_processing():
+async def test_send_inline_tiktok_video_callback_reports_already_processing(monkeypatch):
+    from handlers import inline_utils
+
+    monkeypatch.setattr(inline_utils.db, "get_language", AsyncMock(return_value="pt"))
     settings = {
         "captions": "on",
         "delete_message": "off",
@@ -913,12 +916,15 @@ async def test_send_inline_tiktok_video_callback_reports_already_processing():
 
     assert call.answer.await_count == 2
     last_answer = call.answer.await_args_list[-1]
-    assert last_answer.args == (tiktok.bm.inline_video_already_processing(),)
+    assert last_answer.args == (tiktok.bm.inline_video_already_processing(lang="pt"),)
     assert last_answer.kwargs == {"show_alert": False}
 
 
 @pytest.mark.asyncio
-async def test_run_inline_send_callback_alerts_on_unknown_value_error():
+async def test_run_inline_send_callback_alerts_on_unknown_value_error(monkeypatch):
+    from handlers import inline_utils
+
+    monkeypatch.setattr(inline_utils.db, "get_language", AsyncMock(return_value="pt"))
     from handlers.inline_utils import run_inline_send_callback
 
     sender = AsyncMock(side_effect=ValueError("boom"))
@@ -930,12 +936,15 @@ async def test_run_inline_send_callback_alerts_on_unknown_value_error():
     assert sender.await_args.kwargs["token"] == "some-token"
     assert sender.await_args.kwargs["duplicate_handler"] == "callback"
     last_answer = call.answer.await_args_list[-1]
-    assert last_answer.args == (tiktok.bm.something_went_wrong(),)
+    assert last_answer.args == (tiktok.bm.something_went_wrong(lang="pt"),)
     assert last_answer.kwargs == {"show_alert": True}
 
 
 @pytest.mark.asyncio
-async def test_run_inline_send_callback_alerts_on_permission_error():
+async def test_run_inline_send_callback_alerts_on_permission_error(monkeypatch):
+    from handlers import inline_utils
+
+    monkeypatch.setattr(inline_utils.db, "get_language", AsyncMock(return_value="pt"))
     from handlers.inline_utils import run_inline_send_callback
 
     sender = AsyncMock(side_effect=PermissionError("token_owner_mismatch"))
@@ -944,5 +953,5 @@ async def test_run_inline_send_callback_alerts_on_permission_error():
     await run_inline_send_callback(call, "inline:tiktok:", sender)
 
     last_answer = call.answer.await_args_list[-1]
-    assert last_answer.args == (tiktok.bm.something_went_wrong(),)
+    assert last_answer.args == (tiktok.bm.something_went_wrong(lang="pt"),)
     assert last_answer.kwargs == {"show_alert": True}
