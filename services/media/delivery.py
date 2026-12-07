@@ -429,9 +429,10 @@ async def send_cached_media_entries(
                         media_group.add_photo(media=media_ref, **item_options)
 
                 send_kwargs: dict[str, Any] = {"media": media_group.build()}
-                if offset == 0:
+                source_message_id = getattr(message, "message_id", None) if offset == 0 else None
+                if source_message_id:
                     send_kwargs["reply_parameters"] = types.ReplyParameters(
-                        message_id=message.message_id, allow_sending_without_reply=True,
+                        message_id=source_message_id, allow_sending_without_reply=True,
                     )
                 sent_group = await message.answer_media_group(**send_kwargs)
             finally:

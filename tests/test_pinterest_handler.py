@@ -143,6 +143,7 @@ async def test_inline_pinterest_query_returns_send_button(monkeypatch):
 
     monkeypatch.setattr(pinterest, "CHANNEL_ID", -1001234567890)
     monkeypatch.setattr(pinterest, "send_analytics", AsyncMock())
+    monkeypatch.setattr(pinterest.db, "get_language", AsyncMock(return_value="pt"))
     monkeypatch.setattr(pinterest.db, "user_settings", AsyncMock(return_value=settings))
     monkeypatch.setattr(pinterest, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
     monkeypatch.setattr(pinterest.pinterest_service, "fetch_post", AsyncMock(return_value=post))
@@ -152,7 +153,7 @@ async def test_inline_pinterest_query_returns_send_button(monkeypatch):
     results = query.answer.await_args.args[0]
     assert len(results) == 1
     result = results[0]
-    assert result.title == "Pinterest Video"
+    assert result.title == "Pinterest Vídeo"
     assert result.reply_markup.inline_keyboard[0][0].text == "Enviar vídeo inline"
     assert result.thumbnail_url == pinterest.get_inline_service_icon("pinterest")
     token = result.id.removeprefix("pinterest_inline:")
@@ -203,7 +204,10 @@ async def test_pinterest_media_group_uses_cached_file_ids(monkeypatch):
         chat=SimpleNamespace(id=10, type="private"),
         message_id=20,
         answer=AsyncMock(return_value=status_message),
-        answer_media_group=AsyncMock(return_value=[SimpleNamespace(photo=[SimpleNamespace(file_id="cached-photo-id")])]),
+        answer_media_group=AsyncMock(return_value=[
+            SimpleNamespace(photo=[SimpleNamespace(file_id="cached-photo-id")]),
+            SimpleNamespace(video=SimpleNamespace(file_id="cached-video-id")),
+        ]),
         answer_video=AsyncMock(return_value=SimpleNamespace(video=SimpleNamespace(file_id="cached-video-id"))),
         answer_photo=AsyncMock(),
         reply_video=AsyncMock(return_value=SimpleNamespace(video=SimpleNamespace(file_id="cached-video-id"))),
@@ -237,9 +241,14 @@ async def test_pinterest_media_group_uses_cached_file_ids(monkeypatch):
 
     assert pinterest.pinterest_service.download_media.await_count == 0
     assert message.answer_media_group.await_count == 1
-    assert message.answer_media_group.await_args.kwargs["reply_to_message_id"] == 20
-    assert message.answer_video.await_args.kwargs["video"] == "cached-video-id"
-    assert message.reply_video.await_count == 0
+    args = message.answer_media_group.await_args.kwargs
+    assert args["reply_parameters"].message_id == 20
+    assert args["reply_parameters"].allow_sending_without_reply is True
+    assert [item.media for item in args["media"]] == ["cached-photo-id", "cached-video-id"]
+    assert args["media"][0].caption and args["media"][1].caption is None
+    message.answer_video.assert_not_awaited()
+    message.reply_video.assert_not_awaited()
+    pinterest.db.add_file.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -250,7 +259,10 @@ async def test_pinterest_media_group_replies_only_on_first_sent_message(monkeypa
         chat=SimpleNamespace(id=10, type="private"),
         message_id=20,
         answer=AsyncMock(return_value=status_message),
-        answer_media_group=AsyncMock(return_value=[SimpleNamespace(photo=[SimpleNamespace(file_id="sent-photo-id")])]),
+        answer_media_group=AsyncMock(return_value=[
+            SimpleNamespace(photo=[SimpleNamespace(file_id="sent-photo-id")]),
+            SimpleNamespace(video=SimpleNamespace(file_id="sent-video-id")),
+        ]),
         answer_video=AsyncMock(return_value=SimpleNamespace(video=SimpleNamespace(file_id="sent-video-id"))),
         answer_photo=AsyncMock(),
         reply_video=AsyncMock(),
@@ -286,11 +298,15 @@ async def test_pinterest_media_group_replies_only_on_first_sent_message(monkeypa
         None,
     )
 
-    assert message.answer_media_group.await_args.kwargs["reply_to_message_id"] == 20
-    assert "reply_to_message_id" not in message.answer_video.await_args.kwargs
-    assert message.answer_video.await_args.kwargs["video"].path == "/tmp/2.mp4"
-    assert message.reply_video.await_count == 0
-    assert message.reply_photo.await_count == 0
+    message.answer_media_group.assert_awaited_once()
+    args = message.answer_media_group.await_args.kwargs
+    assert args["reply_parameters"].message_id == 20
+    assert [item.media.path for item in args["media"]] == ["/tmp/1.jpg", "/tmp/2.mp4"]
+    assert args["media"][0].caption and args["media"][1].caption is None
+    assert {call.args[1] for call in pinterest.db.add_file.await_args_list} == {"sent-photo-id", "sent-video-id"}
+    message.answer_video.assert_not_awaited()
+    message.reply_video.assert_not_awaited()
+    message.reply_photo.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -317,7 +333,9 @@ async def test_inline_pinterest_query_returns_album_deeplink_for_multi_video_pos
         ],
     )
 
+    monkeypatch.setattr(pinterest, "CHANNEL_ID", -1001234567890)
     monkeypatch.setattr(pinterest, "send_analytics", AsyncMock())
+    monkeypatch.setattr(pinterest.db, "get_language", AsyncMock(return_value="pt"))
     monkeypatch.setattr(pinterest.db, "user_settings", AsyncMock(return_value=settings))
     monkeypatch.setattr(pinterest, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
     monkeypatch.setattr(pinterest.pinterest_service, "fetch_post", AsyncMock(return_value=post))
@@ -327,7 +345,7 @@ async def test_inline_pinterest_query_returns_album_deeplink_for_multi_video_pos
     results = query.answer.await_args.args[0]
     assert len(results) == 1
     result = results[0]
-    assert result.title == pinterest.bm.inline_album_title("Pinterest")
+    assert result.title == "Álbum do Pinterest"
     assert result.thumbnail_url == pinterest.get_inline_service_icon("pinterest")
     deep_link = result.reply_markup.inline_keyboard[0][0].url
     token = deep_link.split("?start=album_", 1)[1]
@@ -360,6 +378,7 @@ async def test_inline_pinterest_query_returns_send_button_for_single_photo(monke
 
     monkeypatch.setattr(pinterest, "CHANNEL_ID", 12345)
     monkeypatch.setattr(pinterest, "send_analytics", AsyncMock())
+    monkeypatch.setattr(pinterest.db, "get_language", AsyncMock(return_value="pt"))
     monkeypatch.setattr(pinterest.db, "user_settings", AsyncMock(return_value=settings))
     monkeypatch.setattr(pinterest.db, "get_file_id", AsyncMock(return_value=None))
     monkeypatch.setattr(pinterest, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
@@ -370,7 +389,7 @@ async def test_inline_pinterest_query_returns_send_button_for_single_photo(monke
     results = query.answer.await_args.args[0]
     assert len(results) == 1
     result = results[0]
-    assert result.title == "Pinterest Photo"
+    assert result.title == "Foto do Pinterest"
     assert result.reply_markup.inline_keyboard[0][0].text == "Enviar foto inline"
     assert result.thumbnail_url == "https://cdn.example.com/photo.jpg"
 
@@ -399,7 +418,9 @@ async def test_inline_pinterest_query_uses_first_media_preview_for_mixed_album(m
         ],
     )
 
+    monkeypatch.setattr(pinterest, "CHANNEL_ID", -1001234567890)
     monkeypatch.setattr(pinterest, "send_analytics", AsyncMock())
+    monkeypatch.setattr(pinterest.db, "get_language", AsyncMock(return_value="pt"))
     monkeypatch.setattr(pinterest.db, "user_settings", AsyncMock(return_value=settings))
     monkeypatch.setattr(pinterest, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
     monkeypatch.setattr(pinterest.pinterest_service, "fetch_post", AsyncMock(return_value=post))

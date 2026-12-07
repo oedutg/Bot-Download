@@ -88,7 +88,8 @@ async def test_pinterest_downloaded_video_expands_only_mapping_and_cleans_thumbn
     assert kwargs["width"] == 720
     assert kwargs["height"] == 1280
     assert kwargs["duration"] == 19
-    assert kwargs["allow_sending_without_reply"] is True
+    assert "reply_parameters" not in kwargs
+    assert "reply_to_message_id" not in kwargs
     message.reply_video.assert_not_awaited()
     cleanup.assert_awaited_once_with("/tmp/pin_thumb.jpg")
 

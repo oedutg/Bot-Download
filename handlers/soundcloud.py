@@ -20,6 +20,7 @@ from handlers.utils import (
     handle_download_error,
     load_user_settings,
     make_retry_status_notifier,
+    make_status_text_progress_updater,
     maybe_delete_user_message,
     react_to_message,
     remove_file,
@@ -146,7 +147,7 @@ async def process_soundcloud(message: types.Message, direct_url: Optional[str] =
                 bot, message.chat.id, "upload_audio", business_id
             )
             return await send_audio_with_thumbnail(
-                message.reply_audio,
+                message.answer_audio,
                 audio=file_id,
                 caption=bm.captions(user_settings["captions"], None, bot_url),
                 bot_url=bot_url,
@@ -162,11 +163,13 @@ async def process_soundcloud(message: types.Message, direct_url: Optional[str] =
             return True
 
         async def _download_audio():
+            on_progress = make_status_text_progress_updater("SoundCloud audio", _edit_status)
             audio_metrics = await retry_async_operation(
                 lambda: soundcloud_service.download_media(
                     track.source_url,
                     user_id=message.from_user.id,
                     chat_id=message.chat.id,
+                    on_progress=on_progress,
                     request_id=f"soundcloud_audio:{message.chat.id}:{message.message_id}",
                 ),
                 should_retry_result=lambda result: result is None,
@@ -202,7 +205,7 @@ async def process_soundcloud(message: types.Message, direct_url: Optional[str] =
                 else bot_avatar
             )
             return await send_audio_with_thumbnail(
-                message.reply_audio,
+                message.answer_audio,
                 audio=FSInputFile(
                     path,
                     filename=build_audio_filename(track.title),
@@ -226,7 +229,7 @@ async def process_soundcloud(message: types.Message, direct_url: Optional[str] =
             await handle_download_error(message, business_id=business_id)
 
         async def _on_too_large():
-            await message.reply(bm.audio_too_large(lang=user_lang), allow_sending_without_reply=True)
+            await message.answer(bm.audio_too_large(lang=user_lang))
 
         async def _on_cache_store_error(exc: Exception) -> None:
             logging.error(
@@ -304,7 +307,7 @@ async def inline_soundcloud_query(query: types.InlineQuery):
             types.InlineQueryResultArticle(
                 id=f"soundcloud_inline:{token}",
                 title=(
-                    _t('handlers.soundcloud.inline_soundcloud_query.78d340da', None)
+                    _t('handlers.soundcloud.inline_soundcloud_query.78d340da', user_lang)
                 ),
                 description=track.title
                 or bm.inline_send_audio_description(lang=user_lang),
