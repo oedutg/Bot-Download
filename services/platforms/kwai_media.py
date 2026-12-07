@@ -5,8 +5,9 @@ import html
 import json
 import logging
 import re
+import time
 from html.parser import HTMLParser
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import aiohttp
 
@@ -630,6 +631,56 @@ def _extract_verified_media_url(page: str, post_url: str) -> str | None:
 
 
 
+_KWAI_REDIRECTS = {301, 302, 303, 307, 308}
+_KWAI_MAX_PAGE_REQUESTS = 6
+
+
+def _is_allowed_page_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        return (
+            parsed.scheme == "https" and is_kwai_url(url)
+            and parsed.username is None and parsed.password is None
+            and parsed.port in (None, 443)
+        )
+    except ValueError:
+        return False
+
+
+def _kwai_page_post_id(url: str) -> str | None:
+    return _video_id_from_url(_shop_shared_video_url(url) or url)
+
+
+def _kwai_page_redirect(url: str, location: str | None, post_id: str | None) -> str | None:
+    if not location:
+        return None
+    target = urljoin(url, location)
+    if not _is_allowed_page_url(target):
+        return None
+    if post_id and _kwai_page_post_id(target) != post_id:
+        return None
+    return target
+
+
+async def _fetch_kwai_public_page(session, url: str, timeout, post_id: str | None):
+    current = url
+    async with asyncio.timeout(timeout.total):
+        for _ in range(_KWAI_MAX_PAGE_REQUESTS):
+            if not _is_allowed_page_url(current):
+                return None
+            async with session.get(current, allow_redirects=False, timeout=timeout) as response:
+                if response.status not in _KWAI_REDIRECTS:
+                    return current, response.status, (
+                        await response.text(errors="ignore") if response.status == 200 else ""
+                    )
+                post_id = post_id or _kwai_page_post_id(current)
+                target = _kwai_page_redirect(current, response.headers.get("Location"), post_id)
+                if not target:
+                    return None
+                current = target
+    return None
+
+
 def _fetch_kwai_chrome_page(url: str) -> tuple[str, str] | None:
     """Fetch public page with Chrome TLS impersonation; no browser cookies.
 
@@ -640,25 +691,31 @@ def _fetch_kwai_chrome_page(url: str) -> tuple[str, str] | None:
     try:
         from curl_cffi import requests as curl_requests
 
-        response = curl_requests.get(
-            url,
-            impersonate="chrome",
-            timeout=25,
-            allow_redirects=True,
-            headers={
-                "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
-                "Referer": "https://www.kwai.com/",
-            },
-        )
-        final_url = str(response.url)
-        if not is_kwai_url(final_url):
-            logger.warning("Kwai Chrome request redirected off Kwai")
-            return None
-        if response.status_code != 200:
-            logger.warning("Kwai Chrome page returned status=%s", response.status_code)
-            return None
-
-        return final_url, response.text
+        current = url
+        post_id = _kwai_page_post_id(url)
+        deadline = time.monotonic() + 25
+        for _ in range(_KWAI_MAX_PAGE_REQUESTS):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not _is_allowed_page_url(current):
+                return None
+            response = curl_requests.get(
+                current, impersonate="chrome", timeout=remaining, allow_redirects=False,
+                headers={
+                    "Accept-Language": "pt-BR,pt;q=0.9,en-US;q=0.8",
+                    "Referer": "https://www.kwai.com/",
+                },
+            )
+            if response.status_code == 200:
+                return current, response.text
+            if response.status_code not in _KWAI_REDIRECTS:
+                logger.warning("Kwai Chrome page returned status=%s", response.status_code)
+                return None
+            post_id = post_id or _kwai_page_post_id(current)
+            target = _kwai_page_redirect(current, response.headers.get("Location"), post_id)
+            if not target:
+                return None
+            current = target
+        return None
     except Exception as exc:
         # Do not log full signed URLs, request headers or response bodies.
         logger.warning("Kwai Chrome request failed: %s", type(exc).__name__)
@@ -696,7 +753,7 @@ def _shop_shared_video_url(url: str) -> str | None:
 
 
 async def extract_kwai_video_page(url: str, *, firefox_profile: str | None = None) -> dict | None:
-    if not is_kwai_url(url):
+    if not _is_allowed_page_url(url):
         return None
     url = _shop_shared_video_url(url) or url
 
@@ -718,42 +775,22 @@ async def extract_kwai_video_page(url: str, *, firefox_profile: str | None = Non
     requested_id = _video_id_from_url(url)
 
     try:
-        async with aiohttp.ClientSession(headers=headers) as session:
-            # The short link redirects to a canonical URL. Try both, since
-            # the HTML can differ even when both return HTTP 200.
-            async with session.get(
-                url, allow_redirects=True, timeout=timeout
-            ) as response:
-                final_url = str(response.url)
-                last_status = response.status
-                if not is_kwai_url(final_url):
-                    logger.warning("Kwai share redirected off Kwai")
-                    return None
-                if requested_id and _video_id_from_url(final_url) != requested_id:
-                    return None
-                requested_id = requested_id or _video_id_from_url(final_url)
-                if response.status == 200:
-                    page = await response.text(errors="ignore")
-                    media_url = _extract_verified_media_url(page, final_url)
+        async with aiohttp.ClientSession(headers=headers, cookie_jar=aiohttp.DummyCookieJar()) as session:
+            initial = await _fetch_kwai_public_page(session, url, timeout, requested_id)
+            if not initial:
+                return None
+            final_url, last_status, page = initial
+            requested_id = requested_id or _kwai_page_post_id(final_url)
+            media_url = _extract_verified_media_url(page, final_url)
 
             shop_video = _shop_shared_video_url(final_url)
-            if shop_video:
-                requested_id = _video_id_from_url(shop_video)
             canonical = shop_video or final_url.split("?", 1)[0].split("#", 1)[0]
-            if not media_url and canonical != url and is_kwai_url(canonical):
-                async with session.get(
-                    canonical, allow_redirects=True, timeout=timeout
-                ) as response:
-                    final_url = str(response.url)
-                    last_status = response.status
-                    if not is_kwai_url(final_url):
-                        logger.warning("Kwai canonical URL redirected off Kwai")
-                        return None
-                    if requested_id and _video_id_from_url(final_url) != requested_id:
-                        return None
-                    if response.status == 200:
-                        page = await response.text(errors="ignore")
-                        media_url = _extract_verified_media_url(page, final_url)
+            if not media_url and canonical != url and canonical != final_url:
+                retry = await _fetch_kwai_public_page(session, canonical, timeout, requested_id)
+                if not retry:
+                    return None
+                final_url, last_status, page = retry
+                media_url = _extract_verified_media_url(page, final_url)
 
     except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
         logger.warning("Kwai aiohttp page request failed: %s", type(exc).__name__)
@@ -770,7 +807,8 @@ async def extract_kwai_video_page(url: str, *, firefox_profile: str | None = Non
             chrome_final_url, chrome_html = chrome_page
             candidate = (
                 _extract_verified_media_url(chrome_html, chrome_final_url)
-                if not requested_id or _video_id_from_url(chrome_final_url) == requested_id
+                if _is_allowed_page_url(chrome_final_url)
+                and (not requested_id or _video_id_from_url(chrome_final_url) == requested_id)
                 else None
             )
             if candidate:
@@ -844,45 +882,3 @@ async def extract_kwai_video_page(url: str, *, firefox_profile: str | None = Non
         "title": title,
         "author": author,
     }
-
-
-
-# Kwai: normaliza links de compartilhamento
-from urllib.parse import urljoin as _kwai_join, urlsplit as _kwai_split
-
-_kwai_original_extract = extract_kwai_video_page
-
-
-async def _kwai_resolve_share(url):
-    hosts = {"k.kwai.com", "kwai.com", "www.kwai.com", "m.kwai.com"}
-    current = url
-    try:
-        async with aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=8),
-            cookie_jar=aiohttp.DummyCookieJar(),
-        ) as session:
-            for _ in range(5):
-                u = _kwai_split(current)
-                if (u.scheme != "https" or u.netloc.lower() not in hosts):
-                    return None
-                if re.fullmatch(r"/@[^/]+/video/[0-9]+/?", u.path):
-                    return f"https://www.kwai.com{u.path}"
-                async with session.get(current, allow_redirects=False) as response:
-                    location = response.headers.get("Location")
-                    if response.status not in {301, 302, 303, 307, 308} or not location:
-                        return None
-                    current = _kwai_join(current, location)
-    except (aiohttp.ClientError, TimeoutError, ValueError):
-        return None
-    return None
-
-
-async def extract_kwai_video_page(url, **kwargs):
-    u = _kwai_split(url)
-    if u.scheme == "https" and u.netloc.lower() == "k.kwai.com" and u.path.startswith("/p/"):
-        canonical = await _kwai_resolve_share(url)
-        if canonical:
-            result = await _kwai_original_extract(canonical, **kwargs)
-            if result:
-                return result
-    return await _kwai_original_extract(url, **kwargs)
