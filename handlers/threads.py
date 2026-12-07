@@ -229,14 +229,19 @@ async def process_threads_single_media(
 
     async def _send_downloaded(path: str):
         if media_kind == "video":
-            return await message.reply_video(
-                video=FSInputFile(path),
-                allow_sending_without_reply=True,
-                caption=bm.captions(user_settings["captions"], post.description, bot_url),
-                reply_markup=_threads_reply_markup(source_url, user_settings),
-                parse_mode="HTML",
-                **(await build_video_send_kwargs(path)),
-            )
+            video_kwargs, thumbnail = await build_video_send_kwargs(path)
+            try:
+                return await message.answer_video(
+                    video=FSInputFile(path),
+                    allow_sending_without_reply=True,
+                    caption=bm.captions(user_settings["captions"], post.description, bot_url),
+                    reply_markup=_threads_reply_markup(source_url, user_settings),
+                    parse_mode="HTML",
+                    **video_kwargs,
+                )
+            finally:
+                if thumbnail:
+                    await remove_file(thumbnail)
         return await message.reply_photo(
             photo=FSInputFile(path),
             allow_sending_without_reply=True,

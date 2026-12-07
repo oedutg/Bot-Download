@@ -470,19 +470,26 @@ async def send_cached_media_entries(
     send_kwargs: dict[str, Any] = {
         "caption": caption,
         "reply_markup": reply_markup,
-        "reply_to_message_id": message.message_id,
     }
     if parse_mode is not None:
         send_kwargs["parse_mode"] = parse_mode
 
     if as_document:
         send_kwargs["disable_content_type_detection"] = True
-        sent_message = await message.reply_document(document=media_ref, **send_kwargs)
+        sent_message = await message.answer_document(document=media_ref, **send_kwargs)
     elif media_kind == "video":
-        send_kwargs.update(await build_video_send_kwargs(str(last_entry.get(path_key)) if last_entry.get(path_key) else None))
-        sent_message = await message.reply_video(video=media_ref, **send_kwargs)
+        path = last_entry.get(path_key)
+        video_kwargs, thumbnail = await build_video_send_kwargs(str(path) if path else None)
+        try:
+            sent_message = await message.answer_video(video=media_ref, **send_kwargs, **video_kwargs)
+        finally:
+            if thumbnail:
+                try:
+                    Path(thumbnail).unlink(missing_ok=True)
+                except OSError:
+                    logging.warning("Could not remove generated video thumbnail")
     else:
-        sent_message = await message.reply_photo(photo=media_ref, **send_kwargs)
+        sent_message = await message.answer_photo(photo=media_ref, **send_kwargs)
 
     await _cache_sent_entry(
         db_service,
