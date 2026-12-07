@@ -121,6 +121,9 @@ async def handle_twitter_message(message: types.Message, **kwargs):
     request_lease = None
 
     status_message = None
+    from tempfile import mkdtemp
+    from shutil import rmtree
+    request_dir = None
     local_files_to_clean = []
 
     try:
@@ -128,18 +131,22 @@ async def handle_twitter_message(message: types.Message, **kwargs):
         if request_lease is None:
             return
 
+        await react_to_message(message, "👾", business_id=business_id)
+
         if business_id:
             await bot.send_chat_action(message.chat.id, ChatAction.RECORD_VIDEO, business_connection_id=business_id)
         else:
             await bot.send_chat_action(message.chat.id, ChatAction.RECORD_VIDEO)
 
         user_lang = await db.get_language(message.from_user.id)
-        status_message = await message.answer(
-            bm.downloading_video_status(lang=user_lang),
+        status_message = await message.reply(
+            bm.downloading_video_status(lang=user_lang, platform='X/Twitter'),
             allow_sending_without_reply=True,
         )
 
-        media_result = await download_twitter_media(url, output_dir=OUTPUT_DIR)
+        os.makedirs(OUTPUT_DIR, exist_ok=True)
+        request_dir = mkdtemp(prefix='twitter-request-', dir=OUTPUT_DIR)
+        media_result = await download_twitter_media(url, output_dir=request_dir)
         if not media_result or not media_result.media_list:
             if status_message:
                 await safe_delete_message(status_message)
@@ -166,7 +173,7 @@ async def handle_twitter_message(message: types.Message, **kwargs):
                     limit=4096,
                 )
 
-                await message.answer(
+                await message.reply(
                     text_caption,
                     allow_sending_without_reply=True,
                     parse_mode=ParseMode.HTML,
@@ -185,6 +192,8 @@ async def handle_twitter_message(message: types.Message, **kwargs):
                 local_files_to_clean.append(item.url)
             if item.thumb and os.path.exists(item.thumb):
                 local_files_to_clean.append(item.thumb)
+
+        await safe_edit_text(status_message, bm.uploading_status(lang=user_lang, platform="X/Twitter"))
 
         caption = bm.captions(
             user_settings.get("captions", "on"),
@@ -209,7 +218,7 @@ async def handle_twitter_message(message: types.Message, **kwargs):
 
             if item.type == "video":
                 thumb_input = FSInputFile(item.thumb) if item.thumb and os.path.exists(item.thumb) else None
-                await message.answer_video(
+                await message.reply_video(
                     video=file_input,
                     allow_sending_without_reply=True,
                     caption=caption,
@@ -222,7 +231,7 @@ async def handle_twitter_message(message: types.Message, **kwargs):
                     supports_streaming=True,
                 )
             else:
-                await message.answer_photo(
+                await message.reply_photo(
                     photo=file_input,
                     allow_sending_without_reply=True,
                     caption=caption,
@@ -259,7 +268,7 @@ async def handle_twitter_message(message: types.Message, **kwargs):
                     )
 
             if media_group:
-                await message.answer_media_group(
+                await message.reply_media_group(
                     media=media_group,
                     allow_sending_without_reply=True,
                 )
@@ -283,10 +292,14 @@ async def handle_twitter_message(message: types.Message, **kwargs):
         if status_message:
             await safe_delete_message(status_message)
         await react_to_message(message, "👎", business_id=business_id)
-        await handle_download_error(message, business_id=business_id)
+        await handle_download_error(message, error=exc, business_id=business_id)
     finally:
-        if request_lease is not None:
-            request_lease.finish()
+        try:
+            if request_dir is not None:
+                rmtree(request_dir, ignore_errors=True)
+        finally:
+            if request_lease is not None:
+                request_lease.finish()
 
 
 @router.inline_query(F.query.regexp(_TWITTER_LINK_REGEX))

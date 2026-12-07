@@ -19,7 +19,7 @@ from handlers.utils import (
 from services.download.queue import get_download_queue
 from services.logger import logger as logging, summarize_url_for_log
 from services.inline.album_links import get_inline_album_request
-from services.links.detection import extract_supported_link
+from services.links.detection import extract_supported_link, extract_supported_links
 
 logging = logging.bind(service="media_download")
 
@@ -42,7 +42,7 @@ async def _process_inline_album_deeplink(message: types.Message, payload: str) -
 
     request = get_inline_album_request(token)
     if not request:
-        await message.answer(bm.inline_album_link_invalid(lang=user_lang))
+        await message.reply(bm.inline_album_link_invalid(lang=user_lang))
         return True
 
     try:
@@ -56,10 +56,10 @@ async def _process_inline_album_deeplink(message: types.Message, payload: str) -
             request.service,
             summarize_url_for_log(request.url),
         )
-        await message.answer(bm.something_went_wrong(lang=user_lang))
+        await message.reply(bm.something_went_wrong(lang=user_lang))
         return True
 
-    await message.answer(bm.inline_album_link_invalid(lang=user_lang))
+    await message.reply(bm.inline_album_link_invalid(lang=user_lang))
     return True
 
 
@@ -73,6 +73,11 @@ async def _process_pending_message(message: types.Message) -> None:
 
 
 async def _process_supported_link(message: types.Message, service: str, url: str) -> None:
+    if service == "audible":
+        from handlers import audible
+        await audible.process_audible(message, direct_url=url)
+        return
+
     if service == "tiktok":
         from handlers import tiktok
         await tiktok.process_tiktok(message, direct_url=url)
@@ -81,6 +86,16 @@ async def _process_supported_link(message: types.Message, service: str, url: str
     if service == "kwai":
         from handlers import kwai
         await kwai.process_kwai_link(message, direct_url=url)
+        return
+
+    if service == "linkedin":
+        from handlers.linkedin import process_linkedin
+        await process_linkedin(message, direct_url=url)
+        return
+
+    if service == "reddit":
+        from handlers import reddit
+        await reddit.process_reddit(message, direct_url=url)
         return
 
     if service == "twitch":
@@ -131,6 +146,7 @@ async def _has_multiple_supported_links(message: types.Message, **data):
     if total < 2:
         return False
     return {"batch_items": items, "batch_total": total}
+
 
 def _resolve_batch_concurrency() -> int:
     min_concurrency = max(1, int(BATCH_LINKS_MIN_CONCURRENCY))
@@ -213,7 +229,7 @@ async def _process_batch_links_parallel(
                 await item.deliver(data)
             except Exception:
                 logging.exception("Batch link failed: service=%s", item.service)
-                await message.answer(bm.something_went_wrong(lang=user_lang))
+                await message.reply(bm.something_went_wrong(lang=user_lang), allow_sending_without_reply=True)
 
     await asyncio.gather(*(run_one(item) for item in items))
 

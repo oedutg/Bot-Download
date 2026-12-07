@@ -92,7 +92,7 @@ async def process_deezer(message: types.Message, direct_url: Optional[str] = Non
     status_message: Optional[types.Message] = None
     if business_id is None:
         status_message = await message.answer(
-            bm.downloading_audio_status(lang=user_lang)
+            bm.downloading_audio_status(lang=user_lang, platform='Deezer')
         )
 
     try:
@@ -109,7 +109,7 @@ async def process_deezer(message: types.Message, direct_url: Optional[str] = Non
             return
 
         if status_message:
-            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang))
+            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang, platform='Deezer'))
 
         audio_file = FSInputFile(track.file_path)
         thumb_file = FSInputFile(track.thumb_path) if (track.thumb_path and os.path.exists(track.thumb_path)) else None
@@ -123,7 +123,7 @@ async def process_deezer(message: types.Message, direct_url: Optional[str] = Non
             f"📥 @{bot_username}"
         )
 
-        await message.answer_audio(
+        await message.reply_audio(
             audio=audio_file,
             allow_sending_without_reply=True,
             title=track.title,
@@ -155,7 +155,7 @@ async def process_deezer(message: types.Message, direct_url: Optional[str] = Non
         if status_message:
             await safe_delete_message(status_message)
         await react_to_message(message, "👎", business_id=business_id)
-        await handle_download_error(message, business_id=business_id)
+        await handle_download_error(message, error=exc, business_id=business_id)
     finally:
         if request_lease is not None:
             request_lease.finish()

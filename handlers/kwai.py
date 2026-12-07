@@ -1,10 +1,11 @@
 """Dedicated Kwai Telegram handler.
 
 Owns message/business routing, file_id caching and MP3/document actions.
-Reuses the verified public Kwai downloader, ffprobe and thumbnail utilities
-from the existing media pipeline without restarting or spawning another bot.
+Uses its own public Kwai downloader, ffprobe and thumbnail service,
+independent of the universal extractor and other platform handlers.
 """
 from __future__ import annotations
+from i18n import t as _t
 
 import asyncio
 import hashlib
@@ -43,8 +44,8 @@ from handlers.utils import (
 )
 from services.logger import logger as logging, summarize_url_for_log
 from services.media.delivery import send_audio_with_thumbnail
-from services.platforms.kwai_media import is_kwai_url
-from services.platforms.universal_extractor import download_universal_media
+from services.platforms.kwai_media import format_kwai_post_caption, is_kwai_url
+from services.platforms.kwai_service import download_kwai_media
 from utils.media_cache import build_media_cache_key
 
 router = Router(name="kwai_handler")
@@ -68,8 +69,25 @@ def _url_hash(url: str) -> str:
     return hashlib.blake2s(url.encode("utf-8"), digest_size=8).hexdigest()
 
 
-def _cache_key(url_hash: str, kind: str) -> str:
-    return build_media_cache_key("kwai", variant=f"v1:{kind}:{url_hash}")
+def _cache_key(url_hash: str, kind: str, scope: str = "public") -> str:
+    # v7 invalidates files cached before exact photo_id_str verification.
+    return build_media_cache_key("kwai", variant=f"v7:{scope}:{kind}:{url_hash}")
+
+
+def _profile_for_request(user_id, chat, business_id=None) -> str | None:
+    chat_type = getattr(chat, "type", "")
+    chat_type = getattr(chat_type, "value", chat_type)
+    if business_id is not None or user_id is None:
+        return None
+    if chat_type not in {"private", "group", "supergroup"}:
+        return None
+    if chat_type == "private" and str(getattr(chat, "id", "")) != str(user_id):
+        return None
+    return os.getenv("KWAI_FIREFOX_PROFILE", "").strip() or None
+
+
+def _cache_scope(profile: str | None, user_id, chat_id) -> str:
+    return f"owner:{user_id}:chat:{chat_id}" if profile else "public"
 
 
 def _kwai_keyboard(url: str, url_hash: str, settings: dict, lang: str | None):
@@ -93,10 +111,9 @@ def _kwai_keyboard(url: str, url_hash: str, settings: dict, lang: str | None):
         for row in markup.inline_keyboard for btn in row
     )
     if needs_source and not has_source:
-        is_pt = not str(lang or "pt").lower().startswith("en")
         markup.inline_keyboard.append([
             InlineKeyboardButton(
-                text="🔗 Abrir no Kwai" if is_pt else "🔗 Open Kwai", url=url
+                text=_t('handlers.kwai._kwai_keyboard.3f86cfb3', lang), url=url
             )
         ])
     return markup
@@ -135,9 +152,13 @@ def _temp_file_id() -> str:
     return "kwai_" + uuid.uuid4().hex[:16]
 
 
-async def _download(url: str):
-    return await download_universal_media(
-        url, output_dir=OUTPUT_DIR, post_id=_temp_file_id()
+async def _download(url: str, firefox_profile: str | None = None):
+    return await download_kwai_media(
+        url,
+        output_dir=OUTPUT_DIR,
+        post_id=_temp_file_id(),
+        max_file_size=MAX_FILE_SIZE,
+        firefox_profile=firefox_profile,
     )
 
 
@@ -157,15 +178,17 @@ async def _try_cache(
     settings: dict,
     lang: str | None,
     bot_url: str,
+    scope: str = "public",
 ) -> bool:
     as_document = settings.get("as_document") == "on"
     kind = "document" if as_document else "video"
-    file_id = await db.get_file_id(_cache_key(token, kind))
+    file_id = await db.get_file_id(_cache_key(token, kind, scope))
     if not file_id:
         return False
 
     markup = _kwai_keyboard(url, token, settings, lang)
-    caption = bm.captions(settings.get("captions", "on"), None, bot_url)
+    original_caption = await db.get_file_id(_cache_key(token, "caption", scope))
+    caption = bm.captions(settings.get("captions", "on"), original_caption, bot_url)
     try:
         if as_document:
             sent = await message.answer_document(
@@ -175,6 +198,7 @@ async def _try_cache(
                 reply_markup=markup,
                 disable_content_type_detection=True,
                 allow_sending_without_reply=True,
+                reply_to_message_id=message.message_id,
             )
             return bool(sent and sent.document)
 
@@ -185,6 +209,7 @@ async def _try_cache(
             reply_markup=markup,
             supports_streaming=True,
             allow_sending_without_reply=True,
+            reply_to_message_id=message.message_id,
         )
         return bool(sent and sent.video)
     except TelegramBadRequest:
@@ -226,6 +251,8 @@ async def process_kwai_link(
         return
 
     business_id = getattr(message, "business_connection_id", None)
+    profile = _profile_for_request(user_id, message.chat, business_id)
+    scope = _cache_scope(profile, user_id, message.chat.id)
     status_message = None
     result = None
     try:
@@ -241,17 +268,19 @@ async def process_kwai_link(
         lang = settings.get("language") or await db.get_language(user_id)
         bot_url = await get_bot_url(bot)
 
-        if await _try_cache(message, url, token, settings, lang, bot_url):
+        if await _try_cache(message, url, token, settings, lang, bot_url, scope):
             lease.mark_success()
             await maybe_delete_user_message(message, settings.get("delete_message"))
             return
 
         if business_id is None:
             status_message = await message.answer(
-                bm.downloading_video_status(lang=lang)
+                bm.downloading_video_status(lang=lang, platform='Kwai'),
+                reply_to_message_id=message.message_id,
+                allow_sending_without_reply=True,
             )
 
-        result = await _download(url)
+        result = await _download(url, profile)
         path, thumb = _file_path(result)
         if not path:
             await handle_download_error(message, business_id=business_id, lang=lang)
@@ -261,10 +290,11 @@ async def process_kwai_link(
             await handle_video_too_large(message, business_id=business_id, lang=lang)
             return
 
-        await safe_edit_text(status_message, bm.uploading_status(lang=lang))
+        await safe_edit_text(status_message, bm.uploading_status(lang=lang, platform='Kwai'))
         item = result.media_list[0]
         markup = _kwai_keyboard(url, token, settings, lang)
-        caption = bm.captions(settings.get("captions", "on"), result.description, bot_url)
+        original_caption = format_kwai_post_caption(result.description, result.author)
+        caption = bm.captions(settings.get("captions", "on"), original_caption, bot_url)
 
         if settings.get("as_document") == "on":
             sent = await message.answer_document(
@@ -274,11 +304,16 @@ async def process_kwai_link(
                 reply_markup=markup,
                 disable_content_type_detection=True,
                 allow_sending_without_reply=True,
+                reply_to_message_id=message.message_id,
             )
             if sent and sent.document:
                 await db.add_file(
-                    _cache_key(token, "document"), sent.document.file_id, "document"
+                    _cache_key(token, "document", scope), sent.document.file_id, "document"
                 )
+                if original_caption:
+                    await db.add_file(
+                        _cache_key(token, "caption", scope), original_caption[:1800], "caption"
+                    )
                 lease.mark_success()
         else:
             preview = thumb if thumb and os.path.isfile(thumb) else None
@@ -296,11 +331,16 @@ async def process_kwai_link(
                 parse_mode=ParseMode.HTML,
                 reply_markup=markup,
                 allow_sending_without_reply=True,
+                reply_to_message_id=message.message_id,
             )
             if sent and sent.video:
                 await db.add_file(
-                    _cache_key(token, "video"), sent.video.file_id, "video"
+                    _cache_key(token, "video", scope), sent.video.file_id, "video"
                 )
+                if original_caption:
+                    await db.add_file(
+                        _cache_key(token, "caption", scope), original_caption[:1800], "caption"
+                    )
                 lease.mark_success()
 
         if sent:
@@ -310,7 +350,7 @@ async def process_kwai_link(
 
     except Exception as exc:
         logging.exception("Kwai message delivery failed: %s", type(exc).__name__)
-        await handle_download_error(message, business_id=business_id)
+        await handle_download_error(message, error=exc, business_id=business_id)
     finally:
         await safe_delete_message(status_message)
         await _cleanup(result)
@@ -329,14 +369,19 @@ async def _callback_request(call: types.CallbackQuery, kind: str) -> None:
         return
 
     await call.answer()
+    if await cmd_mod.is_banned(call.from_user.id, call.message.chat.id):
+        return
+    profile = _profile_for_request(
+        call.from_user.id, call.message.chat,
+        getattr(call.message, "business_connection_id", None),
+    )
+    scope = _cache_scope(profile, call.from_user.id, call.message.chat.id)
     lang = await db.get_language(call.from_user.id)
     source = _callback_url(call.message, token)
-    cached_id = await db.get_file_id(_cache_key(token, kind))
+    cached_id = await db.get_file_id(_cache_key(token, kind, scope))
     if not source and not cached_id:
         await call.message.answer(
-            "Envie o link do Kwai novamente para baixar."
-            if not str(lang or "pt").lower().startswith("en")
-            else "Please send the Kwai link again to download.",
+            _t('handlers.kwai._callback_request.c4e9a207', None),
             allow_sending_without_reply=True,
         )
         return
@@ -346,9 +391,10 @@ async def _callback_request(call: types.CallbackQuery, kind: str) -> None:
     mp3_path = None
     try:
         status_message = await call.message.answer(
-            bm.downloading_audio_status(lang=lang)
-            if kind == "audio" else bm.downloading_video_status(lang=lang),
+            bm.downloading_audio_status(lang=lang, platform='Kwai')
+            if kind == "audio" else bm.downloading_video_status(lang=lang, platform='Kwai'),
             allow_sending_without_reply=True,
+            reply_to_message_id=call.message.message_id,
         )
         bot_url = await get_bot_url(bot)
 
@@ -359,6 +405,7 @@ async def _callback_request(call: types.CallbackQuery, kind: str) -> None:
                         document=cached_id,
                         allow_sending_without_reply=True,
                         disable_content_type_detection=True,
+                        reply_to_message_id=call.message.message_id,
                     )
                     if sent and sent.document:
                         return
@@ -371,6 +418,8 @@ async def _callback_request(call: types.CallbackQuery, kind: str) -> None:
                         bot_avatar=avatar,
                         bot_url=bot_url,
                         parse_mode="HTML",
+                        reply_to_message_id=call.message.message_id,
+                        allow_sending_without_reply=True,
                     )
                     if sent and sent.audio:
                         return
@@ -379,14 +428,12 @@ async def _callback_request(call: types.CallbackQuery, kind: str) -> None:
 
         if not source:
             await call.message.answer(
-                "Envie o link do Kwai novamente."
-                if not str(lang or "pt").lower().startswith("en")
-                else "Please send the Kwai link again.",
+                _t('handlers.kwai._callback_request.8288c2dc', None),
                 allow_sending_without_reply=True,
             )
             return
 
-        result = await _download(source)
+        result = await _download(source, profile)
         path, _ = _file_path(result)
         if not path:
             await handle_download_error(call.message, lang=lang)
@@ -400,10 +447,11 @@ async def _callback_request(call: types.CallbackQuery, kind: str) -> None:
                 document=FSInputFile(path, filename=f"kwai_{token}.mp4"),
                 disable_content_type_detection=True,
                 allow_sending_without_reply=True,
+                reply_to_message_id=call.message.message_id,
             )
             if sent and sent.document:
                 await db.add_file(
-                    _cache_key(token, "document"), sent.document.file_id, "document"
+                    _cache_key(token, "document", scope), sent.document.file_id, "document"
                 )
             return
 
@@ -431,7 +479,7 @@ async def _callback_request(call: types.CallbackQuery, kind: str) -> None:
             )
             return
 
-        await safe_edit_text(status_message, bm.uploading_status(lang=lang))
+        await safe_edit_text(status_message, bm.uploading_status(lang=lang, platform='Kwai'))
         avatar = await get_bot_avatar_thumbnail(bot)
         sent = await send_audio_with_thumbnail(
             call.message.answer_audio,
@@ -442,14 +490,16 @@ async def _callback_request(call: types.CallbackQuery, kind: str) -> None:
             bot_avatar=avatar,
             bot_url=bot_url,
             parse_mode="HTML",
+            reply_to_message_id=call.message.message_id,
+            allow_sending_without_reply=True,
         )
         if sent and sent.audio:
             await db.add_file(
-                _cache_key(token, "audio"), sent.audio.file_id, "audio"
+                _cache_key(token, "audio", scope), sent.audio.file_id, "audio"
             )
     except Exception as exc:
         logging.exception("Kwai %s callback failed: %s", kind, type(exc).__name__)
-        await handle_download_error(call.message, lang=lang)
+        await handle_download_error(call.message, error=exc, lang=lang)
     finally:
         await safe_delete_message(status_message)
         await _cleanup(result)

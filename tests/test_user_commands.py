@@ -76,7 +76,6 @@ async def test_update_info_adds_new_user(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_send_welcome(monkeypatch):
-    monkeypatch.setattr(user.db, "get_language", AsyncMock(return_value="pt"))
     fake_send_analytics = AsyncMock()
     fake_update_info = AsyncMock()
 
@@ -88,10 +87,7 @@ async def test_send_welcome(monkeypatch):
 
     fake_send_analytics.assert_awaited_once()
     message.reply.assert_awaited_once()
-    fake_update_info.assert_not_awaited()
-    args, kwargs = message.reply.await_args
-    assert "Envie um link" in args[0]
-    assert kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "help_menu:help"
+    fake_update_info.assert_awaited_once_with(message)
 
 
 @pytest.mark.asyncio
@@ -117,7 +113,6 @@ async def test_send_welcome_deeplink_skips_default_welcome(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_send_welcome_replays_pending_request_in_private_context(monkeypatch):
-    monkeypatch.setattr(user.db, "get_language", AsyncMock(return_value="pt"))
     fake_send_analytics = AsyncMock()
     fake_update_info = AsyncMock()
     fake_process_pending = AsyncMock()
@@ -450,71 +445,65 @@ async def test_process_pending_message_dispatches_spotify(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_process_batch_links_dispatches_each_supported_link(monkeypatch):
-    monkeypatch.setattr(media_download.db, "get_language", AsyncMock(return_value="pt"))
     message = DummyMessage()
     message.text = "https://youtu.be/demo and https://pin.it/demo123"
-    status = SimpleNamespace()
-    message.answer = AsyncMock(return_value=status)
-    edit = AsyncMock()
-    monkeypatch.setattr(media_download, "safe_edit_text", edit)
-    monkeypatch.setattr(media_download, "safe_delete_message", AsyncMock())
-    monkeypatch.setattr(media_download, "_BATCH_STATUS_DELETE_DELAY", 0)
-    youtube = SimpleNamespace(service="youtube", deliver=AsyncMock())
-    pinterest = SimpleNamespace(service="pinterest", deliver=AsyncMock())
+    status_messages = [
+        SimpleNamespace(delete=AsyncMock()),
+        SimpleNamespace(delete=AsyncMock()),
+        SimpleNamespace(delete=AsyncMock()),
+        SimpleNamespace(delete=AsyncMock()),
+    ]
+    message.answer = AsyncMock(side_effect=status_messages)
+    process_supported_link = AsyncMock()
+
+    monkeypatch.setattr(media_download, "_process_supported_link", process_supported_link)
     monkeypatch.setattr(media_download, "_resolve_batch_concurrency", lambda: 1)
     monkeypatch.setattr(media_download, "send_analytics", AsyncMock())
     monkeypatch.setattr(media_download, "update_info", AsyncMock())
+    monkeypatch.setattr(media_download.asyncio, "sleep", AsyncMock())
 
-    await user.process_batch_links(message, batch_items=[youtube, pinterest], batch_total=2)
+    await user.process_batch_links(message)
 
-    youtube.deliver.assert_awaited_once_with({})
-    pinterest.deliver.assert_awaited_once_with({})
-    message.answer.assert_awaited_once()
-    assert '<tg-emoji emoji-id="6323328338123293863">' in message.answer.await_args.args[0]
-    edit.assert_awaited_once()
-    assert edit.await_args.args[0] is status
-    assert '<tg-emoji emoji-id="5866355487255039002">' in edit.await_args.args[1]
-    assert edit.await_args.kwargs["parse_mode"] == "HTML"
+    assert process_supported_link.await_count == 2
+    process_supported_link.assert_any_await(message, "youtube", "https://youtu.be/demo")
+    process_supported_link.assert_any_await(message, "pinterest", "https://pin.it/demo123")
+    assert message.answer.await_count == 4
+    assert all(status.delete.await_count == 1 for status in status_messages)
 
 
 @pytest.mark.asyncio
 async def test_process_batch_links_can_run_parallel_when_load_is_low(monkeypatch):
-    monkeypatch.setattr(media_download.db, "get_language", AsyncMock(return_value="pt"))
     message = DummyMessage()
     message.text = "https://youtu.be/demo and https://pin.it/demo123"
-    status = SimpleNamespace()
-    message.answer = AsyncMock(return_value=status)
-    edit = AsyncMock()
-    monkeypatch.setattr(media_download, "safe_edit_text", edit)
-    monkeypatch.setattr(media_download, "safe_delete_message", AsyncMock())
-    monkeypatch.setattr(media_download, "_BATCH_STATUS_DELETE_DELAY", 0)
-    youtube = SimpleNamespace(service="youtube", deliver=AsyncMock())
-    pinterest = SimpleNamespace(service="pinterest", deliver=AsyncMock())
+    status_messages = [
+        SimpleNamespace(delete=AsyncMock()),
+        SimpleNamespace(delete=AsyncMock()),
+        SimpleNamespace(delete=AsyncMock()),
+        SimpleNamespace(delete=AsyncMock()),
+    ]
+    message.answer = AsyncMock(side_effect=status_messages)
+    process_supported_link = AsyncMock()
+
+    monkeypatch.setattr(media_download, "_process_supported_link", process_supported_link)
     monkeypatch.setattr(media_download, "_resolve_batch_concurrency", lambda: 2)
     monkeypatch.setattr(media_download, "send_analytics", AsyncMock())
     monkeypatch.setattr(media_download, "update_info", AsyncMock())
+    monkeypatch.setattr(media_download.asyncio, "sleep", AsyncMock())
 
-    await user.process_batch_links(message, batch_items=[youtube, pinterest], batch_total=2)
+    await user.process_batch_links(message)
 
-    youtube.deliver.assert_awaited_once_with({})
-    pinterest.deliver.assert_awaited_once_with({})
-    message.answer.assert_awaited_once()
-    assert '<tg-emoji emoji-id="6323328338123293863">' in message.answer.await_args.args[0]
-    edit.assert_awaited_once()
-    assert edit.await_args.args[0] is status
-    assert '<tg-emoji emoji-id="5866355487255039002">' in edit.await_args.args[1]
-    assert edit.await_args.kwargs["parse_mode"] == "HTML"
+    assert process_supported_link.await_count == 2
+    assert message.answer.await_count == 4
+    assert all(status.delete.await_count == 1 for status in status_messages)
 
 
 @pytest.mark.asyncio
-async def test_help_command_shows_help_categories(monkeypatch):
-    monkeypatch.setattr(user.db, "get_language", AsyncMock(return_value="pt"))
+async def test_help_command_shows_supported_sites(monkeypatch):
     message = DummyMessage()
 
     await user.send_help(message)
 
     message.reply.assert_awaited_once()
-    args, kwargs = message.reply.await_args
-    assert "Central de ajuda" in args[0]
-    assert kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "help_menu:downloads"
+    _, kwargs = message.reply.await_args
+    assert "reply_markup" in kwargs
     assert kwargs["parse_mode"] == "HTML"

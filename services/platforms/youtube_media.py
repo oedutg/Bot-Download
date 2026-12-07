@@ -1,3 +1,5 @@
+from utils.download_errors import download_attempt, note_failure
+from services.platforms.firefox_cookies import firefox_ytdlp_options
 import asyncio
 import glob
 import os
@@ -114,8 +116,17 @@ def build_ytdlp_youtube_options(**overrides: Any) -> dict[str, Any]:
     if cookies_from_browser and cookies_from_browser.strip():
         try:
             options["cookiesfrombrowser"] = _parse_cookies_from_browser(cookies_from_browser)
+            if options["cookiesfrombrowser"][0] == "chrome":
+                options.pop("cookiefile", None)
         except ValueError as exc:
             logging.warning("Ignoring %s", exc)
+
+    # Preserve the existing explicit browser configuration when supplied.
+    if not (cookies_from_browser and cookies_from_browser.strip()):
+        profile_options = firefox_ytdlp_options("youtube")
+        if profile_options:
+            options.pop("cookiefile", None)
+            options.update(profile_options)
 
     extractor_args: dict[str, dict[str, list[str]]] = {}
     player_client = os.getenv("YTDLP_YOUTUBE_PLAYER_CLIENT")
@@ -258,6 +269,7 @@ class YouTubeMediaService:
             with self._youtube_dl_factory(ydl_opts) as ydl:
                 return ydl.extract_info(url, download=False)
         except Exception as exc:
+            note_failure(exc)
             logging.error("Error fetching YouTube info: %s", exc)
             return None
 
@@ -284,9 +296,11 @@ class YouTubeMediaService:
                 return None
             return self.get_youtube_video(str(candidate_url))
         except Exception as exc:
+            note_failure(exc)
             logging.error("YouTube track search failed: query=%s error=%s", query, exc)
             return None
 
+    @download_attempt
     async def download_stream(
         self,
         stream: dict,
@@ -340,9 +354,11 @@ class YouTubeMediaService:
         except (DownloadRateLimitError, DownloadQueueBusyError, DownloadTooLargeError):
             raise
         except Exception as exc:
+            note_failure(exc)
             logging.error("Falha ao baixar stream: source=%s url=%s error=%s", source, url, exc)
             return None
 
+    @download_attempt
     async def download_with_ytdlp(self, url: str, filename: str) -> Optional[str]:
         out_path = self._downloader._resolve_target_path(filename)
         os.makedirs(os.path.dirname(out_path) or self._output_dir, exist_ok=True)
@@ -357,9 +373,11 @@ class YouTubeMediaService:
             logging.info("yt-dlp fallback succeeded: url=%s path=%s", url, resolved_path)
             return resolved_path
         except Exception as exc:
+            note_failure(exc)
             logging.error("yt-dlp fallback failed: url=%s error=%s", url, exc)
             return None
 
+    @download_attempt
     async def download_with_ytdlp_metrics(
         self,
         url: str,
@@ -411,9 +429,11 @@ class YouTubeMediaService:
             log_download_metrics(source, metrics)
             return metrics
         except Exception as exc:
+            note_failure(exc)
             logging.error("yt-dlp download failed: source=%s url=%s error=%s", source, url, exc)
             return None
 
+    @download_attempt
     async def download_mp3_with_ytdlp_metrics(
         self,
         url: str,
@@ -431,6 +451,10 @@ class YouTubeMediaService:
             postprocessors=mp3_extract_postprocessors(),
             merge_output_format="mp3",
         )
+        # Let yt-dlp choose audio clients unless explicitly configured.
+        if not os.getenv("YTDLP_YOUTUBE_PLAYER_CLIENT", "").strip():
+            ydl_opts.get("extractor_args", {}).get("youtube", {}).pop("player_client", None)
+
         if max_filesize is not None:
             ydl_opts["max_filesize"] = int(max_filesize)
         start = time.monotonic()
@@ -455,6 +479,7 @@ class YouTubeMediaService:
             log_download_metrics(source, metrics)
             return metrics
         except Exception as exc:
+            note_failure(exc)
             logging.error("yt-dlp mp3 download failed: source=%s url=%s error=%s", source, url, exc)
             return None
 

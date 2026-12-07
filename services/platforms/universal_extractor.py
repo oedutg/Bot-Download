@@ -1,3 +1,5 @@
+from utils.download_errors import download_attempt, note_failure
+from services.platforms.firefox_cookies import firefox_cookie_args
 import asyncio
 import glob
 import hashlib
@@ -8,9 +10,12 @@ from dataclasses import dataclass
 from typing import Optional, Any, Callable
 import aiohttp
 
+from services.platforms.linkedin_photo import find_post_photo
+from services.links.linkedin import LINKEDIN_URL, resolve_linkedin_url
 from services.logger import logger as logging
-from services.platforms.kwai_media import _DEFAULT_UA as _KWAI_UA, extract_kwai_video_page, is_kwai_url
+from services.platforms.kwai_media import extract_kwai_video_page, is_kwai_url
 from services.platforms.facebook_media import (
+    FACEBOOK_BROWSER_ALBUM_MAX,
     _facebook_failure_reason,
     _facebook_gallery_first_conflicts_with_post,
     _facebook_group_post_id,
@@ -46,6 +51,8 @@ class UniversalMediaItem:
     height: Optional[int] = 720
     duration: Optional[int] = 0
     index: int = 0
+    title: Optional[str] = None
+    performer: Optional[str] = None
 
 
 @dataclass
@@ -54,6 +61,8 @@ class UniversalMediaResult:
     description: str
     author: str
     media_list: list[UniversalMediaItem]
+    facebook_browser_album: bool = False
+    facebook_album_truncated: bool = False
 
 
 def _clean_url(url: str) -> str:
@@ -140,15 +149,16 @@ async def _download_direct_image(url: str, output_dir: str, post_id: str) -> Opt
 
 async def _get_video_metadata(file_path: str) -> dict:
     """Use the actual video dimensions instead of arbitrary 1280x720 defaults."""
-    unknown = {"width": None, "height": None, "duration": None}
+    audio_extension = os.path.splitext(file_path)[1].lower() in {".mp3", ".m4a", ".aac", ".wav", ".flac", ".oga", ".opus"}
+    unknown = {"width": None, "height": None, "duration": None, "type": "audio" if audio_extension else "video"}
     if not os.path.isfile(file_path) or os.path.getsize(file_path) == 0:
         return unknown
 
     proc = None
     try:
         proc = await asyncio.create_subprocess_exec(
-            "ffprobe", "-v", "error", "-select_streams", "v:0",
-            "-show_entries", "stream=width,height,duration:format=duration",
+            "ffprobe", "-v", "error",
+            "-show_entries", "stream=codec_type,width,height,duration:stream_disposition=attached_pic:format=duration:format_tags=title,artist",
             "-of", "json", file_path,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
@@ -157,7 +167,10 @@ async def _get_video_metadata(file_path: str) -> dict:
         if proc.returncode != 0:
             return unknown
         data = json.loads(data_bytes)
-        stream = next(iter(data.get("streams") or []), {})
+        streams = data.get("streams") or []
+        stream = next((s for s in streams if s.get("codec_type") == "video"
+                       and not (s.get("disposition") or {}).get("attached_pic")), {})
+        audio_only = not stream and any(s.get("codec_type") == "audio" for s in streams)
         data_format = data.get("format") or {}
 
         def positive_int(value):
@@ -170,6 +183,9 @@ async def _get_video_metadata(file_path: str) -> dict:
                 return None
 
         return {
+            "type": "audio" if audio_only else "video",
+            "title": (data_format.get("tags") or {}).get("title"),
+            "performer": (data_format.get("tags") or {}).get("artist"),
             "width": positive_int(stream.get("width")),
             "height": positive_int(stream.get("height")),
             "duration": positive_int(data_format.get("duration"))
@@ -257,9 +273,7 @@ async def _download_kwai(
     )
 
     headers = {
-        # Use the same mobile browser profile that successfully extracts
-        # Kwai's public page and that was verified against its CDN.
-        "User-Agent": _KWAI_UA,
+        "User-Agent": _DEFAULT_UA,
         "Referer": "https://www.kwai.com/",
         "Accept": "*/*",
     }
@@ -363,6 +377,7 @@ async def _download_with_gallery_dl(
     facebook_expected_photo_ids: tuple[str, ...] | None = None,
     facebook_gallery_test_skip_post_check: bool = False,
     facebook_gallery_public_unverified: bool = False,
+    facebook_album_max: int = 10,
 ) -> Optional[UniversalMediaResult]:
     # Testing bypass is private/admin-only and must be explicitly enabled by
     # the caller. Never disable production identity checks for public users.
@@ -377,6 +392,13 @@ async def _download_with_gallery_dl(
         # Public extraction never borrows a private session. Authenticated
         # bypass is only reachable through the private-admin test gate above.
         logging.warning("Facebook public gallery-first cannot use Firefox cookies")
+        return None
+    if facebook_album_max != 10 and not (
+        facebook_album_max == FACEBOOK_BROWSER_ALBUM_MAX
+        and facebook_browser_profile and facebook_expected_photo_ids
+        and _is_facebook_url(url) and url.endswith("&setextract")
+        and not facebook_gallery_test_skip_post_check and not facebook_gallery_public_unverified
+    ):
         return None
     target_dir = os.path.join(output_dir, f"gdl_{post_id}")
     os.makedirs(target_dir, exist_ok=True)
@@ -396,10 +418,9 @@ async def _download_with_gallery_dl(
         cmd.extend(["-o", "directory=", "--filename", "{post_id}_{num}.{extension}"])
 
     if _is_facebook_url(url):
-        cmd.extend(facebook_gallery_arguments(facebook_browser_profile))
+        cmd.extend(facebook_gallery_arguments(facebook_browser_profile, max_items=facebook_album_max))
     cookie_file = _resolve_cookie(url)
-    if cookie_file:
-        cmd.extend(["--cookies", cookie_file])
+    cmd.extend(firefox_cookie_args(url, 'gallery-dl', cookie_file))
     cmd.append(url)
 
     try:
@@ -411,9 +432,10 @@ async def _download_with_gallery_dl(
         try:
             _, stderr = await asyncio.wait_for(
                 proc.communicate(),
-                timeout=75 if _is_facebook_url(url) else None,
+                timeout=(140 if facebook_album_max > 10 else 75) if _is_facebook_url(url) else None,
             )
         except asyncio.TimeoutError:
+            note_failure('timeout')
             proc.kill()
             await proc.communicate()
             logging.warning("gallery-dl timed out: facebook=%s", _is_facebook_url(url))
@@ -455,6 +477,7 @@ async def _download_with_gallery_dl(
 
         if not downloaded:
             if proc.returncode != 0 and stderr:
+                note_failure(stderr.decode('utf-8', errors='replace'))
                 if _is_facebook_url(url):
                     logging.warning(
                         "Facebook gallery-dl failed: code=%s reason=%s",
@@ -477,7 +500,7 @@ async def _download_with_gallery_dl(
             downloaded = _order_facebook_photo_paths(downloaded, facebook_expected_photo_ids)
         if _is_facebook_url(url):
             # Only a single Facebook post/gallery, never an entire profile.
-            downloaded = downloaded[:10]
+            downloaded = downloaded[:facebook_album_max]
             if facebook_gallery_test_skip_post_check or facebook_gallery_public_unverified:
                 # Do not let an explicitly conflicting album/photo/login page
                 # reach Telegram. This is NOT full post-identity verification.
@@ -503,9 +526,10 @@ async def _download_with_gallery_dl(
                 # gallery-dl (including Reddit) doesn't supply Telegram
                 # preview/ffprobe metadata. Derive both from the local file.
                 meta = await _get_video_metadata(path)
+                m_type = meta.get("type", "video")
                 thumb = await _generate_thumbnail(
                     path, os.path.join(output_dir, f"{post_id}_{idx}_thumb.jpg")
-                )
+                ) if m_type == "video" else None
             else:
                 meta = {"width": None, "height": None, "duration": None}
                 thumb = path
@@ -513,6 +537,7 @@ async def _download_with_gallery_dl(
                 UniversalMediaItem(
                     url=path,
                     type=m_type,
+                    title=meta.get("title"), performer=meta.get("performer"),
                     thumb=thumb,
                     width=meta["width"],
                     height=meta["height"],
@@ -558,6 +583,7 @@ async def _download_with_gallery_dl(
     except asyncio.CancelledError:
         raise
     except Exception as exc:
+        note_failure(exc)
         logging.warning("gallery-dl extraction failed: facebook=%s error=%s",
                         _is_facebook_url(url), type(exc).__name__)
         return None
@@ -593,8 +619,7 @@ async def _download_with_ytdlp(
         "--no-check-certificates",
         "--no-playlist", "--socket-timeout", "30", "--retries", "2",
     ]
-    if cookie_file:
-        info_args.extend(["--cookies", cookie_file])
+    info_args.extend(firefox_cookie_args(target_url, 'yt-dlp', cookie_file))
 
     # Facebook's media pages often fail on metadata extraction while
     # still exposing downloadable formats. Do not preflight it twice.
@@ -640,8 +665,7 @@ async def _download_with_ytdlp(
         "-o", output_template,
     ]
     is_facebook = _is_facebook_url(target_url)
-    if cookie_file:
-        base_download_args.extend(["--cookies", cookie_file])
+    base_download_args.extend(firefox_cookie_args(target_url, 'yt-dlp', cookie_file))
     if is_facebook:
         base_download_args.extend(facebook_ytdlp_arguments(facebook_browser_profile))
 
@@ -692,6 +716,7 @@ async def _download_with_ytdlp(
             await asyncio.wait_for(_consume(), timeout=180 if is_facebook else 900)
             await asyncio.wait_for(proc.wait(), timeout=15)
         except asyncio.TimeoutError:
+            note_failure('timeout')
             if proc.returncode is None:
                 proc.kill()
             await proc.communicate()
@@ -708,6 +733,7 @@ async def _download_with_ytdlp(
             raise
 
         if proc.returncode != 0:
+            note_failure("\n".join(recent))
             logging.warning(
                 "Universal yt-dlp download failed: mode=%s code=%s reason=%s",
                 "chrome99" if impersonate == "chrome99" else
@@ -765,12 +791,13 @@ async def _download_with_ytdlp(
             )
 
         meta = await _get_video_metadata(target_video)
-        thumb = await _generate_thumbnail(target_video, thumb_path)
+        kind = meta.get("type", "video")
+        thumb = await _generate_thumbnail(target_video, thumb_path) if kind == "video" else None
         return UniversalMediaResult(
             id=post_id, description=title, author=uploader,
             media_list=[UniversalMediaItem(
                 url=target_video,
-                type="video", thumb=thumb,
+                type=kind, thumb=thumb, title=meta.get("title") or title, performer=meta.get("performer"),
                 width=meta["width"], height=meta["height"],
                 duration=meta["duration"], index=0,
             )],
@@ -778,10 +805,12 @@ async def _download_with_ytdlp(
     except asyncio.CancelledError:
         raise
     except Exception as exc:
+        note_failure(exc)
         logging.warning("Universal yt-dlp processing failed: %s", type(exc).__name__)
         return None
 
 
+@download_attempt
 async def download_universal_media(
     url: str,
     output_dir: str = "downloads",
@@ -797,6 +826,17 @@ async def download_universal_media(
         clean = url.split("#", 1)[0].strip()
         post_id = hashlib.blake2s(clean.encode("utf-8"), digest_size=8).hexdigest()
 
+    if LINKEDIN_URL.fullmatch(url):
+        post_url = await resolve_linkedin_url(url)
+        photo = await find_post_photo(post_url, _DEFAULT_UA)
+        if photo:
+            return UniversalMediaResult(
+                id=post_id, author="LinkedIn", description=photo.description,
+                media_list=[UniversalMediaItem(url=image, type="photo")
+                            for image in (photo.url, *photo.extra_urls)],
+            )
+        return await _download_with_ytdlp(post_url, output_dir=output_dir, on_progress=on_progress, post_id=post_id, **kwargs)
+
     if _is_facebook_url(url):
         return await download_facebook_media(
             url,
@@ -807,14 +847,14 @@ async def download_universal_media(
         )
 
     if is_kwai_url(url):
-        # gallery-dl and yt-dlp do not handle public Kwai share links.
-        # Do not cascade to unrelated extractors when Kwai has no media.
-        return await _download_kwai(
+        res_kwai = await _download_kwai(
             url,
             output_dir,
             post_id,
             on_progress=on_progress,
         )
+        if res_kwai:
+            return res_kwai
 
     res_direct = await _download_direct_image(url, output_dir, post_id=post_id)
     if res_direct:

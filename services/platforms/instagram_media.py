@@ -1,3 +1,4 @@
+from utils.download_errors import download_attempt, note_failure
 import time
 import asyncio
 import glob
@@ -12,6 +13,8 @@ from typing import Optional
 from urllib.parse import urlparse, urlunparse
 
 import httpx
+from services.platforms.instagram_saveinsta import download_saveinsta, fetch_post_metadata
+from services.platforms.instagram_parth import download_parth
 from config import COBALT_API_KEY, COBALT_API_URL
 from utils.cobalt_client import fetch_cobalt_data
 
@@ -19,9 +22,7 @@ logger = logging.getLogger(__name__)
 
 # INSTAGRAM_FIREFOX_STORY_PATCH_V1
 INSTAGRAM_STORY_GDL_BIN = os.getenv('INSTAGRAM_STORY_GDL_BIN', '').strip()
-INSTAGRAM_FIREFOX_PROFILE = os.getenv('INSTAGRAM_FIREFOX_PROFILE', '').strip()
 
-EXTENSION_COOKIES_PATH = "/root/Bot-Download/cookies.txt"
 GDL_BIN = "/root/Bot-Download/venv/bin/gallery-dl"
 YTDLP_BIN = "/root/Bot-Download/venv/bin/yt-dlp"
 
@@ -86,7 +87,9 @@ def get_instagram_preview_url(media: Optional[InstagramMedia]) -> Optional[str]:
     return media.thumb or media.url
 
 
-def _run_gallery_dl(url: str, output_dir: str, post_id: str, story_id: Optional[str] = None) -> Optional[InstagramVideo]:
+
+
+def _run_gallery_dl(url: str, output_dir: str, post_id: str, story_id: Optional[str] = None, failure_sink=None) -> Optional[InstagramVideo]:
     try:
         target_dir = os.path.join(output_dir, f"gdl_{post_id}")
         os.makedirs(target_dir, exist_ok=True)
@@ -114,8 +117,7 @@ def _run_gallery_dl(url: str, output_dir: str, post_id: str, story_id: Optional[
         if story_id:
             cmd.extend(["--filter", f"str(media_id) == '{story_id}' or str(id) == '{story_id}' or str(post_id) == '{story_id}'"])
 
-        if os.path.exists(EXTENSION_COOKIES_PATH) and os.path.getsize(EXTENSION_COOKIES_PATH) > 0:
-            cmd.extend(["--cookies", EXTENSION_COOKIES_PATH])
+        pass  # Account cookies disabled for Instagram.
 
         if story_id:
             # Remover filtros/templates de posts: o ID da URL ja seleciona o Story.
@@ -123,22 +125,14 @@ def _run_gallery_dl(url: str, output_dir: str, post_id: str, story_id: Optional[
                 if flag in cmd:
                     pos = cmd.index(flag)
                     del cmd[pos:pos + 2]
-            if INSTAGRAM_FIREFOX_PROFILE:
-                cookies_db = os.path.join(INSTAGRAM_FIREFOX_PROFILE, 'cookies.sqlite')
-                if os.path.isfile(cookies_db):
-                    if '--cookies' in cmd:
-                        pos = cmd.index('--cookies')
-                        del cmd[pos:pos + 2]
-                    cmd.extend(('--cookies-from-browser',
-                                'firefox/instagram.com:' + INSTAGRAM_FIREFOX_PROFILE))
-                else:
-                    logger.warning('Instagram Story: Firefox cookies.sqlite ausente')
 
+        cmd.extend(['--config-ignore'])
         cmd.append(url)
 
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=70)
         if proc.returncode != 0:
-            logger.warning("gallery-dl output/warn: %s", proc.stderr)
+            note_failure(proc.stderr, sink=failure_sink)
+            logger.warning("Instagram gallery-dl terminou com código %s", proc.returncode)
 
         saved_files = []
         caption = ""
@@ -203,11 +197,12 @@ def _run_gallery_dl(url: str, output_dir: str, post_id: str, story_id: Optional[
             return InstagramVideo(id=post_id, description=caption.strip(), author=author, media_list=media_items)
 
     except Exception as exc:
+        note_failure(exc, sink=failure_sink)
         logger.warning("gallery-dl falhou: %s", exc)
     return None
 
 
-def _run_ytdlp(url: str, output_dir: str, post_id: str) -> Optional[InstagramVideo]:
+def _run_ytdlp(url: str, output_dir: str, post_id: str, failure_sink=None) -> Optional[InstagramVideo]:
     """Extrai vídeos, fotos e carrosséis do Instagram usando yt-dlp.
 
     Para vídeos, deixa o yt-dlp fazer o download normalmente.
@@ -228,9 +223,9 @@ def _run_ytdlp(url: str, output_dir: str, post_id: str) -> Optional[InstagramVid
             "--user-agent", BROWSER_UA,
         ]
 
-        if os.path.exists(EXTENSION_COOKIES_PATH) and os.path.getsize(EXTENSION_COOKIES_PATH) > 0:
-            metadata_cmd.extend(["--cookies", EXTENSION_COOKIES_PATH])
+        pass  # Account cookies disabled for Instagram.
 
+        metadata_cmd.extend(['--ignore-config', '--no-cookies', '--no-cookies-from-browser'])
         metadata_cmd.append(url)
 
         metadata_proc = subprocess.run(
@@ -240,6 +235,8 @@ def _run_ytdlp(url: str, output_dir: str, post_id: str) -> Optional[InstagramVid
             timeout=30,
         )
 
+        if metadata_proc.returncode != 0:
+            note_failure(metadata_proc.stderr, sink=failure_sink)
         data = None
         if metadata_proc.stdout.strip():
             try:
@@ -400,8 +397,7 @@ def _run_ytdlp(url: str, output_dir: str, post_id: str) -> Optional[InstagramVid
             "-o", out_template,
         ]
 
-        if os.path.exists(EXTENSION_COOKIES_PATH) and os.path.getsize(EXTENSION_COOKIES_PATH) > 0:
-            download_cmd.extend(["--cookies", EXTENSION_COOKIES_PATH])
+        pass  # Account cookies disabled for Instagram.
 
         if mixed_carousel:
             download_cmd.extend([
@@ -409,14 +405,18 @@ def _run_ytdlp(url: str, output_dir: str, post_id: str) -> Optional[InstagramVid
                 ",".join(str(pos) for pos in video_positions),
             ])
 
+        download_cmd.extend(['--ignore-config', '--no-cookies', '--no-cookies-from-browser'])
         download_cmd.append(url)
 
-        subprocess.run(
+        download_proc = subprocess.run(
             download_cmd,
             capture_output=True,
             text=True,
             timeout=120,
         )
+
+        if download_proc.returncode != 0:
+            note_failure(download_proc.stderr, sink=failure_sink)
 
         info_json_pattern = os.path.join(
             output_dir,
@@ -496,6 +496,7 @@ def _run_ytdlp(url: str, output_dir: str, post_id: str) -> Optional[InstagramVid
             )
 
     except Exception as exc:
+        note_failure(exc, sink=failure_sink)
         logger.warning("yt-dlp falhou: %s", exc)
 
     return None
@@ -556,7 +557,13 @@ async def _download_cobalt_payload(data: dict, post_id: str, output_dir: str, is
     return None
 
 
+@download_attempt
 async def fetch_instagram_media(url: str, output_dir: str = "/root/Bot-Download/downloads") -> Optional[InstagramVideo]:
+    # INSTAGRAM_PUBLIC_STORIES_V1: no blocked Firefox account for Stories.
+    from urllib.parse import urlparse as _story_urlparse
+    if _story_urlparse(url).path.startswith("/stories/"):
+        from services.platforms.instagram_stories import fetch_public_instagram_story
+        return await fetch_public_instagram_story(url, output_dir)
     story_id = _extract_story_target_id(url)
     clean_url = strip_instagram_url(url)
     post_id = _extract_instagram_post_id(url) or hashlib.blake2s(
@@ -568,42 +575,56 @@ async def fetch_instagram_media(url: str, output_dir: str = "/root/Bot-Download/
     os.makedirs(output_dir, exist_ok=True)
     loop = asyncio.get_running_loop()
 
-    # 1. gallery-dl continua sendo a primeira tentativa.
-    _t = time.monotonic()
-    res_gdl = await loop.run_in_executor(
-        None,
-        _run_gallery_dl,
-        clean_url,
-        output_dir,
-        post_id,
-        story_id,
-    )
-    logger.warning(
-        "Instagram fallback timing: stage=gallery_dl duration=%.2fs success=%s",
-        time.monotonic() - _t,
-        bool(res_gdl and res_gdl.media_list),
-    )
-    if res_gdl and res_gdl.media_list:
-        return res_gdl
+    failures = []
 
-    # 2. yt-dlp: resolve Reel/vídeo e também foto/carrossel via CDN.
-    _t = time.monotonic()
-    res_ytdlp = await loop.run_in_executor(
-        None,
-        _run_ytdlp,
-        clean_url,
-        output_dir,
-        post_id,
-    )
-    logger.warning(
-        "Instagram fallback timing: stage=yt_dlp duration=%.2fs success=%s",
-        time.monotonic() - _t,
-        bool(res_ytdlp and res_ytdlp.media_list),
-    )
-    if res_ytdlp and res_ytdlp.media_list:
-        return res_ytdlp
+    # 1. SaveInsta first.
+    if (not story_id and "/stories/" not in clean_url
+            and os.getenv("INSTAGRAM_SAVEINSTA_ENABLED", "1").lower() not in {"0", "false", "off"}):
+        _t = time.monotonic()
+        try:
+            items = await loop.run_in_executor(None, download_saveinsta, clean_url, output_dir)
+            if items:
+                metadata = {}
+                try:
+                    metadata = await loop.run_in_executor(None, fetch_post_metadata, clean_url)
+                except Exception as exc:
+                    # A metadata outage must not discard a successful media download.
+                    logger.warning("Instagram embed metadata unavailable: %s", type(exc).__name__)
+                logger.info("Instagram Save Insta success: items=%s", len(items))
+                return InstagramVideo(
+                    id=post_id, description=metadata.get("description", ""),
+                    author=metadata.get("author") or "instagram_user",
+                    media_list=[InstagramMedia(**item) for item in items],
+                )
+        except Exception as exc:
+            logger.warning("Instagram Save Insta failed: %s", type(exc).__name__)
+        finally:
+            logger.warning(
+                "Instagram fallback timing: stage=saveinsta duration=%.2fs",
+                time.monotonic() - _t,
+            )
 
-    # 3. Cobalt local.
+    # 2. parth-dl: posts, Reels and carousels (no account login).
+    if (not story_id and "/stories/" not in clean_url
+            and os.getenv("INSTAGRAM_PARTH_ENABLED", "1").strip().lower() not in {"0", "false", "off"}):
+        _t = time.monotonic()
+        try:
+            items = await loop.run_in_executor(None, download_parth, clean_url, output_dir)
+            if items:
+                logger.info("Instagram parth-dl success: items=%s", len(items))
+                return await _with_instagram_metadata(InstagramVideo(
+                    id=post_id, description="", author="instagram_user",
+                    media_list=[InstagramMedia(**item) for item in items],
+                ), clean_url)
+        except Exception as exc:
+            logger.warning("Instagram parth-dl failed: %s", type(exc).__name__)
+        finally:
+            logger.warning(
+                "Instagram fallback timing: stage=parth_dl duration=%.2fs",
+                time.monotonic() - _t,
+            )
+
+    # 3. Cobalt local/public.
     payload = {
         "url": clean_url,
         "videoQuality": "1080",
@@ -640,8 +661,6 @@ async def fetch_instagram_media(url: str, output_dir: str = "/root/Bot-Download/
             "Instagram fallback timing: stage=cobalt_local duration=%.2fs",
             time.monotonic() - _t,
         )
-
-    # 4. Instâncias públicas do Cobalt.
     headers = {
         "Accept": "application/json",
         "Content-Type": "application/json",
@@ -685,5 +704,48 @@ async def fetch_instagram_media(url: str, output_dir: str = "/root/Bot-Download/
         "Instagram fallback timing: stage=cobalt_public duration=%.2fs success=False",
         time.monotonic() - _t_public,
     )
+
+    # 4. yt-dlp without cookies.
+    _t = time.monotonic()
+    res_ytdlp = await loop.run_in_executor(
+        None,
+        _run_ytdlp,
+        clean_url,
+        output_dir,
+        post_id,
+        failures,
+    )
+    for failure in failures:
+        note_failure(failure)
+    failures.clear()
+    logger.warning(
+        "Instagram fallback timing: stage=yt_dlp duration=%.2fs success=%s",
+        time.monotonic() - _t,
+        bool(res_ytdlp and res_ytdlp.media_list),
+    )
+    if res_ytdlp and res_ytdlp.media_list:
+        return res_ytdlp
+
+    # 5. gallery-dl last, without cookies.
+    _t = time.monotonic()
+    res_gdl = await loop.run_in_executor(
+        None,
+        _run_gallery_dl,
+        clean_url,
+        output_dir,
+        post_id,
+        story_id,
+        failures,
+    )
+    for failure in failures:
+        note_failure(failure)
+    failures.clear()
+    logger.warning(
+        "Instagram fallback timing: stage=gallery_dl duration=%.2fs success=%s",
+        time.monotonic() - _t,
+        bool(res_gdl and res_gdl.media_list),
+    )
+    if res_gdl and res_gdl.media_list:
+        return res_gdl
 
     return None

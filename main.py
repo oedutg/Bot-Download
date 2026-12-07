@@ -20,7 +20,6 @@ from sqlalchemy import insert as sql_insert
 from app_context import set_app_context
 from config import (
     API_SECRET,
-    BOT_COMMANDS,
     BOT_SESSION_CONNECTION_LIMIT,
     BOT_TOKEN,
     CUSTOM_API_URL,
@@ -35,6 +34,8 @@ from config import (
 from services.download.queue import shutdown_download_queue
 from services.logger import logger as logging
 from services.runtime.analytics_status import record_drop as record_analytics_drop
+from services.runtime.telegram_deleted_reply import DeletedReplyFallbackMiddleware
+from services.runtime.telegram_rate_limit import TelegramRateLimitMiddleware
 from services.storage.db import AnalyticsEvent, DataBase
 from utils.download_manager import close_download_http_clients
 from utils.http_client import close_http_session
@@ -82,6 +83,8 @@ def create_app(
         api=TelegramAPIServer.from_base(api_url),
         timeout=session_timeout,
     )
+    session.middleware(DeletedReplyFallbackMiddleware())
+    session.middleware(TelegramRateLimitMiddleware())
     default = DefaultBotProperties(parse_mode=ParseMode.HTML)
     bot = Bot(token=bot_token, default=default, session=session)
     dispatcher = Dispatcher()
@@ -371,16 +374,51 @@ async def main():
                 dp.callback_query.outer_middleware(middleware)
                 dp.inline_query.outer_middleware(middleware)
 
-            try:
-                await bot.set_my_commands(commands=BOT_COMMANDS)
-            except Exception as exc:
-                logging.warning("Rate limit ao configurar comandos: %s", exc)
+            from middlewares.localization import LocalizationMiddleware
+            from middlewares.download_failure import DownloadFailureMiddleware
+            for observer in (dp.business_message, dp.my_chat_member, dp.chat_member):
+                observer.outer_middleware(DownloadFailureMiddleware())
+                observer.outer_middleware(LocalizationMiddleware())
+
+            from aiogram.types import (
+                BotCommandScopeAllChatAdministrators,
+                BotCommandScopeAllGroupChats,
+                BotCommandScopeAllPrivateChats,
+            )
+            from i18n import SUPPORTED_LOCALES, bot_commands
+
+            group_commands = {"help", "trad", "stats", "ping"}
+            command_scopes = (
+                (BotCommandScopeAllPrivateChats(), None),
+                (BotCommandScopeAllGroupChats(), group_commands),
+                (BotCommandScopeAllChatAdministrators(), group_commands | {"settings"}),
+            )
+            locales = [("", "en"), *((locale, locale) for locale in SUPPORTED_LOCALES)]
+            for scope, allowed in command_scopes:
+                for language_code, locale in locales:
+                    commands = bot_commands(locale)
+                    if allowed is not None:
+                        commands = [
+                            command for command in commands
+                            if (command["command"] if isinstance(command, dict)
+                                else command.command) in allowed
+                        ]
+                    try:
+                        await bot.set_my_commands(
+                            commands=commands, scope=scope, language_code=language_code
+                        )
+                    except Exception as exc:
+                        logging.warning(
+                            "Erro ao registrar comandos: scope=%s language=%s error=%s",
+                            scope.type, language_code, exc,
+                        )
 
             webhook_url = f"{WEBHOOK_URL.rstrip('/')}{WEBHOOK_PATH}"
             await bot.set_webhook(
                 url=webhook_url,
                 secret_token=WEBHOOK_SECRET,
-                drop_pending_updates=True,
+                drop_pending_updates=False,
+                max_connections=200,
                 allowed_updates=dp.resolve_used_update_types(),
             )
             logging.info("Webhook registered successfully: %s", webhook_url)

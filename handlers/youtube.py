@@ -1,10 +1,15 @@
+from utils.download_errors import best_failure, close_failure_context, failure_context, note_failure
+from i18n import normalize_locale as _normalize_locale
+from i18n import t as _t
 from services.settings import resolve_video_quality_format
+import secrets
 import asyncio
 import re
 import time
 from typing import Any, Optional
 from aiogram import types, Router, F
-from aiogram.types import FSInputFile, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.exceptions import TelegramRetryAfter
+from aiogram.types import FSInputFile
 from yt_dlp import YoutubeDL
 import keyboards as kb
 import messages as bm
@@ -83,14 +88,6 @@ def _is_pt(lang: Optional[str]) -> bool:
         return True
     code = lang.strip().lower()
     return code == "pt" or code.startswith("pt_") or code.startswith("pt-")
-
-
-def _make_progress_keyboard(video_id: str, lang: Optional[str] = "pt") -> InlineKeyboardMarkup:
-    text = "📊 Ver Progresso" if _is_pt(lang) else "📊 View Progress"
-    norm_lang = "pt" if _is_pt(lang) else "en"
-    return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text=text, callback_data=f"ytprog:{video_id}:{norm_lang}")]]
-    )
 
 
 def safe_int(value, default: int = 0) -> int:
@@ -212,10 +209,20 @@ def search_youtube_track(query: str):
 
 
 async def _get_youtube_video_with_timeout(url: str):
-    return await asyncio.wait_for(
-        asyncio.to_thread(get_youtube_video, url),
-        timeout=YOUTUBE_INFO_TIMEOUT_SECONDS,
+    def extract():
+        token = failure_context()
+        try:
+            result = get_youtube_video(url)
+            return result, best_failure()
+        finally:
+            close_failure_context(token)
+
+    result, failure = await asyncio.wait_for(
+        asyncio.to_thread(extract), timeout=YOUTUBE_INFO_TIMEOUT_SECONDS,
     )
+    if not result:
+        note_failure(failure)
+    return result
 
 
 async def _download_youtube_media(
@@ -266,9 +273,9 @@ async def handle_youtube_progress_callback(call: types.CallbackQuery):
 
     if not info:
         text = (
-            "⏳ Inicializando download ou preparando envio..."
+            _t('handlers.universal.handle_universal_progress_callback.d5ee793e', None)
             if is_portuguese
-            else "⏳ Initializing download or preparing upload..."
+            else _t('handlers.universal.handle_universal_progress_callback.513ba163', None)
         )
         await call.answer(text, show_alert=True)
         return
@@ -276,9 +283,9 @@ async def handle_youtube_progress_callback(call: types.CallbackQuery):
     status = info.get("status")
     if status == "uploading":
         text = (
-            "🚀 Download finalizado! Enviando ao Telegram..."
+            _t('handlers.universal.handle_universal_progress_callback.af0e785d', None)
             if is_portuguese
-            else "🚀 Download complete! Sending to Telegram..."
+            else _t('handlers.universal.handle_universal_progress_callback.381e15c0', None)
         )
         await call.answer(text, show_alert=True)
         return
@@ -290,17 +297,11 @@ async def handle_youtube_progress_callback(call: types.CallbackQuery):
 
     if is_portuguese:
         msg = (
-            f"📊 Progresso do Download:\n\n"
-            f"▸ Status: {percent}\n"
-            f"▸ Tamanho: {downloaded} / {total}\n"
-            f"▸ Velocidade: {speed}"
+            _t('handlers.facebook.facebook_progress_callback.e81bb164', None, p0=percent, p1=downloaded, p2=total, p3=speed)
         )
     else:
         msg = (
-            f"📊 Download Progress:\n\n"
-            f"▸ Status: {percent}\n"
-            f"▸ Size: {downloaded} / {total}\n"
-            f"▸ Speed: {speed}"
+            _t('handlers.universal.handle_universal_progress_callback.1c6b67f4', None, p0=percent, p1=downloaded, p2=total, p3=speed)
         )
 
     await call.answer(msg, show_alert=True)
@@ -314,14 +315,20 @@ async def handle_youtube_progress_callback(call: types.CallbackQuery):
     F.text.regexp(YOUTUBE_VIDEO_URL_REGEX, mode="search")
     | F.caption.regexp(YOUTUBE_VIDEO_URL_REGEX, mode="search")
 )
-async def download_video(message: types.Message, direct_url: Optional[str] = None):
+async def download_video(message: types.Message, direct_url: Optional[str] = None, *, collection_item: bool = False):
     url = direct_url or _extract_youtube_url(
         get_message_text(message), YOUTUBE_VIDEO_URL_REGEX
     )
     if not url:
         return
+    if not collection_item:
+        from services.platforms.media_collections import youtube_collection_url, youtube_collection_prefers_audio
+        collection_url = youtube_collection_url(url)
+        if collection_url:
+            from handlers.collections import process_collection
+            return await process_collection(message, collection_url, platform='YouTube', audio=youtube_collection_prefers_audio(collection_url))
     business_id = message.business_connection_id
-    if await should_skip_duplicate_business_message(
+    if not collection_item and await should_skip_duplicate_business_message(
         message, bot, service_name="YouTube video", logger=logging
     ):
         await update_info(message)
@@ -343,7 +350,11 @@ async def download_video(message: types.Message, direct_url: Optional[str] = Non
     video_id: Optional[str] = None
 
     try:
-        request_lease = await claim_message_request(message, service="youtube", url=url)
+        if collection_item:
+            from services.media.collection_flow import CollectionItemLease
+            request_lease = CollectionItemLease()
+        else:
+            request_lease = await claim_message_request(message, service="youtube", url=url)
         if request_lease is None:
             return
         await react_to_message(message, "👾", business_id=business_id)
@@ -356,16 +367,14 @@ async def download_video(message: types.Message, direct_url: Optional[str] = Non
         if not yt:
             if status_message:
                 await safe_delete_message(status_message)
-            await message.answer(bm.nothing_found(lang=user_lang), allow_sending_without_reply=True)
+            await handle_download_error(message, business_id=business_id, lang=user_lang, platform='YouTube')
             return
 
         video_id = yt.get("id") or "video"
-        progress_kb = _make_progress_keyboard(video_id, lang=user_lang)
 
         if show_service_status:
             status_message = await message.answer(
-                bm.downloading_video_status(lang=user_lang),
-                reply_markup=progress_kb,
+                bm.downloading_video_status(lang=user_lang, platform='YouTube'),
             )
 
         video = await asyncio.to_thread(get_video_stream, yt)
@@ -385,8 +394,8 @@ async def download_video(message: types.Message, direct_url: Optional[str] = Non
             await handle_video_too_large(message, business_id=business_id)
             return
 
-        initial_status_text = "Baixando..." if _is_pt(user_lang) else "Downloading..."
-        initial_speed_text = "Calculando..." if _is_pt(user_lang) else "Calculating..."
+        initial_status_text = _t('handlers.facebook._progress_update.8be1f22d', None) if _is_pt(user_lang) else _t('handlers.universal.process_universal_link.f976eb28', None)
+        initial_speed_text = _t('handlers.universal.process_universal_link.3381938f', None) if _is_pt(user_lang) else _t('handlers.universal.process_universal_link.d5ad0a70', None)
 
         YOUTUBE_PROGRESS[video_id] = {
             "percent": "0%",
@@ -423,7 +432,7 @@ async def download_video(message: types.Message, direct_url: Optional[str] = Non
             })
 
         async def _edit_status(text: str) -> None:
-            await safe_edit_text(status_message, text, reply_markup=progress_kb)
+            await safe_edit_text(status_message, text)
 
         on_retry_download = make_retry_status_notifier(_edit_status, lang=user_lang)
 
@@ -460,14 +469,14 @@ async def download_video(message: types.Message, direct_url: Optional[str] = Non
                 caption=bm.captions(user_captions, yt["title"], bot_url),
                 reply_markup_fn=_reply_markup,
                 as_document=as_document,
-                cached_log_label="YouTube video",
+                cached_log_label=_t('handlers.youtube.download_video.4d78938a', None),
                 cached_log_url=yt["webpage_url"],
             )
         )
 
         async def _after_send():
             await maybe_delete_user_message(
-                message, user_settings.get("delete_message")
+                message, "off" if collection_item else user_settings.get("delete_message")
             )
 
         async def _inspect_metrics(metrics):
@@ -477,6 +486,10 @@ async def download_video(message: types.Message, direct_url: Optional[str] = Non
             return True
 
         _handle_backpressure = make_backpressure_handler(message, business_id)
+        if collection_item:
+            async def _collection_backpressure(exc):
+                raise exc
+            _handle_backpressure = _collection_backpressure
 
         cache_key = f"{yt['webpage_url']}#document" if as_document else yt["webpage_url"]
         cache_file_type = "document" if as_document else "video"
@@ -490,7 +503,7 @@ async def download_video(message: types.Message, direct_url: Optional[str] = Non
             cache_key=cache_key,
             cache_file_type=cache_file_type,
             db_service=db,
-            upload_status_text=bm.uploading_status(lang=user_lang),
+            upload_status_text=bm.uploading_status(lang=user_lang, platform='YouTube'),
             upload_action="upload_video",
             update_status=_update_status_and_mark,
             send_chat_action=lambda action: send_chat_action_if_needed(
@@ -517,17 +530,20 @@ async def download_video(message: types.Message, direct_url: Optional[str] = Non
                 summarize_url_for_log(yt["webpage_url"]),
                 sent_message.video.file_id,
             )
+        return bool(sent_message)
     except DownloadTooLargeError:
         await handle_video_too_large(message, business_id=business_id)
     except asyncio.TimeoutError:
         if show_service_status:
             await safe_edit_text(status_message, bm.timeout_error(lang=user_lang))
         await handle_download_error(
-            message, business_id=business_id, text=bm.timeout_error(lang=user_lang)
+            message, business_id=business_id, error=TimeoutError(), platform='YouTube'
         )
     except Exception as e:
+        if collection_item and isinstance(e, (DownloadQueueBusyError, DownloadRateLimitError, TelegramRetryAfter)):
+            raise
         logging.error("Video download error: %s", e)
-        await handle_download_error(message, business_id=business_id)
+        await handle_download_error(message, error=e, business_id=business_id)
     finally:
         if video_id and video_id in YOUTUBE_PROGRESS:
             YOUTUBE_PROGRESS.pop(video_id, None)
@@ -546,14 +562,20 @@ async def download_video(message: types.Message, direct_url: Optional[str] = Non
     | F.caption.regexp(YOUTUBE_MUSIC_URL_REGEX, mode="search")
 )
 @with_message_logging("youtube", "music_message")
-async def download_music(message: types.Message, direct_url: Optional[str] = None):
+async def download_music(message: types.Message, direct_url: Optional[str] = None, *, collection_item: bool = False):
     url = direct_url or _extract_youtube_url(
         get_message_text(message), YOUTUBE_MUSIC_URL_REGEX
     )
     if not url:
         return
+    if not collection_item:
+        from services.platforms.media_collections import youtube_collection_url
+        collection_url = youtube_collection_url(url)
+        if collection_url:
+            from handlers.collections import process_collection
+            return await process_collection(message, collection_url, platform='YouTube', audio=True)
     business_id = message.business_connection_id
-    if await should_skip_duplicate_business_message(
+    if not collection_item and await should_skip_duplicate_business_message(
         message, bot, service_name="YouTube audio", logger=logging
     ):
         await update_info(message)
@@ -566,9 +588,14 @@ async def download_music(message: types.Message, direct_url: Optional[str] = Non
     )
     status_message: Optional[types.Message] = None
     request_lease = None
+    collection_prefix = None
     show_service_status = business_id is None
     try:
-        request_lease = await claim_message_request(message, service="youtube", url=url)
+        if collection_item:
+            from services.media.collection_flow import CollectionItemLease
+            request_lease = CollectionItemLease()
+        else:
+            request_lease = await claim_message_request(message, service="youtube", url=url)
         if request_lease is None:
             return
         await react_to_message(message, "👾", business_id=business_id)
@@ -577,11 +604,11 @@ async def download_music(message: types.Message, direct_url: Optional[str] = Non
         bot_url = await get_bot_url(bot)
         bot_avatar = await get_bot_avatar_thumbnail(bot)
         if show_service_status:
-            status_message = await message.answer(bm.downloading_audio_status(lang=user_lang))
+            status_message = await message.answer(bm.downloading_audio_status(lang=user_lang, platform='YouTube'))
 
         yt = await _get_youtube_video_with_timeout(url)
         if not yt:
-            await message.answer(bm.nothing_found(lang=user_lang), allow_sending_without_reply=True)
+            await handle_download_error(message, business_id=business_id, lang=user_lang, platform='YouTube')
             return
 
         audio_duration = yt.get("duration")
@@ -591,6 +618,9 @@ async def download_music(message: types.Message, direct_url: Optional[str] = Non
             yt["webpage_url"], variant=AUDIO_CACHE_VARIANT
         )
         base_name = f"{yt['id']}_youtube_audio"
+        if collection_item:
+            base_name += "_" + secrets.token_hex(6)
+            collection_prefix = base_name
 
         async def on_retry_download(failed_attempt: int, total_attempts: int, _error):
             if failed_attempt >= 2:
@@ -600,12 +630,12 @@ async def download_music(message: types.Message, direct_url: Optional[str] = Non
                 )
 
         async def _send_cached(file_id: str):
-            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang))
+            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang, platform='YouTube'))
             await send_chat_action_if_needed(
                 bot, message.chat.id, "upload_audio", business_id
             )
             return await send_audio_with_thumbnail(
-                message.answer_audio,
+                message.reply_audio,
                 audio=file_id,
                 title=yt["title"],
                 performer=audio_artist,
@@ -642,7 +672,7 @@ async def download_music(message: types.Message, direct_url: Optional[str] = Non
             )
 
         async def _send_downloaded(path: str, prepared_metadata):
-            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang))
+            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang, platform='YouTube'))
             await send_chat_action_if_needed(
                 bot, message.chat.id, "upload_voice", business_id
             )
@@ -652,7 +682,7 @@ async def download_music(message: types.Message, direct_url: Optional[str] = Non
                 else bot_avatar
             )
             return await send_audio_with_thumbnail(
-                message.answer_audio,
+                message.reply_audio,
                 audio=FSInputFile(
                     path,
                     filename=build_audio_filename(yt.get("title")),
@@ -670,7 +700,7 @@ async def download_music(message: types.Message, direct_url: Optional[str] = Non
 
         async def _after_send(_result):
             await maybe_delete_user_message(
-                message, user_settings.get("delete_message")
+                message, "off" if collection_item else user_settings.get("delete_message")
             )
             request_lease.mark_success()
 
@@ -678,7 +708,7 @@ async def download_music(message: types.Message, direct_url: Optional[str] = Non
             await handle_download_error(message, business_id=business_id)
 
         async def _on_too_large():
-            await message.answer(bm.audio_too_large(lang=user_lang), allow_sending_without_reply=True)
+            await message.reply(bm.audio_too_large(lang=user_lang), allow_sending_without_reply=True)
 
         result = await run_audio_flow(
             cache_key=cache_key,
@@ -693,9 +723,10 @@ async def download_music(message: types.Message, direct_url: Optional[str] = Non
             cleanup_path=remove_file,
             on_after_send=_after_send,
         )
-        if not result or result.from_cache:
-            return
+        return bool(result)
     except (DownloadRateLimitError, DownloadQueueBusyError, DownloadTooLargeError) as e:
+        if collection_item:
+            raise
         await handle_download_backpressure_error(
             e,
             message=message,
@@ -706,12 +737,17 @@ async def download_music(message: types.Message, direct_url: Optional[str] = Non
         if show_service_status:
             await safe_edit_text(status_message, bm.timeout_error(lang=user_lang))
         await handle_download_error(
-            message, business_id=business_id, text=bm.timeout_error(lang=user_lang)
+            message, business_id=business_id, error=TimeoutError(), platform='YouTube'
         )
     except Exception as e:
+        if collection_item and isinstance(e, TelegramRetryAfter):
+            raise
         logging.error("Audio download error: %s", e)
-        await handle_download_error(message, business_id=business_id)
+        await handle_download_error(message, error=e, business_id=business_id)
     finally:
+        if collection_prefix:
+            from services.media.collection_flow import cleanup_collection_audio
+            await cleanup_collection_audio(OUTPUT_DIR, collection_prefix, remove_file)
         if request_lease is not None:
             request_lease.finish()
         await safe_delete_message(status_message)
@@ -723,9 +759,7 @@ async def download_youtube_mp3_callback(call: types.CallbackQuery):
     user_lang = await db.get_language(call.from_user.id)
     if not call.message:
         text = (
-            "Abra o bot para baixar o MP3"
-            if str(user_lang).lower().startswith("pt")
-            else "Open the bot to download MP3"
+            _t('handlers.youtube.download_youtube_mp3_callback.9a1621b8', None)
         )
         await call.answer(text, show_alert=True)
         return
@@ -734,7 +768,7 @@ async def download_youtube_mp3_callback(call: types.CallbackQuery):
     show_service_status = business_id is None
     status_message: Optional[types.Message] = None
     if show_service_status:
-        status_message = await call.message.answer(bm.downloading_audio_status(lang=user_lang))
+        status_message = await call.message.answer(bm.downloading_audio_status(lang=user_lang, platform='YouTube'))
     video_id = call.data.split(":", 2)[2]
     url = f"https://www.youtube.com/watch?v={video_id}"
     logging.info(
@@ -765,12 +799,12 @@ async def download_youtube_mp3_callback(call: types.CallbackQuery):
                 )
 
         async def _send_cached(file_id: str):
-            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang))
+            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang, platform='YouTube'))
             await send_chat_action_if_needed(
                 bot, call.message.chat.id, "upload_audio", business_id
             )
             return await send_audio_with_thumbnail(
-                call.message.answer_audio,
+                call.message.reply_audio,
                 audio=file_id,
                 title=yt.get("title"),
                 performer=audio_artist,
@@ -810,14 +844,14 @@ async def download_youtube_mp3_callback(call: types.CallbackQuery):
             await send_chat_action_if_needed(
                 bot, call.message.chat.id, "upload_audio", business_id
             )
-            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang))
+            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang, platform='YouTube'))
             audio_thumbnail = (
                 FSInputFile(str(prepared_metadata.thumbnail_path), filename="cover.jpg")
                 if prepared_metadata.thumbnail_path
                 else bot_avatar
             )
             return await send_audio_with_thumbnail(
-                call.message.answer_audio,
+                call.message.reply_audio,
                 audio=FSInputFile(
                     path,
                     filename=build_audio_filename(yt.get("title")),
@@ -837,7 +871,7 @@ async def download_youtube_mp3_callback(call: types.CallbackQuery):
             await handle_download_error(call.message, business_id=business_id)
 
         async def _on_too_large():
-            await call.message.answer(bm.audio_too_large(lang=user_lang), allow_sending_without_reply=True)
+            await call.message.reply(bm.audio_too_large(lang=user_lang), allow_sending_without_reply=True)
 
         await run_audio_flow(
             cache_key=cache_key,
@@ -862,7 +896,7 @@ async def download_youtube_mp3_callback(call: types.CallbackQuery):
         if show_service_status:
             await safe_edit_text(status_message, bm.timeout_error(lang=user_lang))
         await handle_download_error(
-            call.message, business_id=business_id, text=bm.timeout_error(lang=user_lang)
+            call.message, business_id=business_id, error=TimeoutError(), platform='YouTube'
         )
     except Exception as e:
         logging.exception(
@@ -870,7 +904,7 @@ async def download_youtube_mp3_callback(call: types.CallbackQuery):
             summarize_url_for_log(url),
             e,
         )
-        await handle_download_error(call.message, business_id=business_id)
+        await handle_download_error(call.message, error=e, business_id=business_id)
     finally:
         await safe_delete_message(status_message)
 

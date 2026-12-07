@@ -1,3 +1,7 @@
+import secrets
+from utils.download_errors import best_failure, classify_failure, diagnostic_failure, platform_name
+from i18n import bind_locale as _bind_locale
+from i18n import t as _t
 import httpx
 from app_context import db
 import asyncio
@@ -165,7 +169,7 @@ async def _send_with_reaction(
     emoji: Optional[str] = None,
     business_id: Optional[int] = None,
     skip_if_business: bool = True,
-    method: str = "answer",
+    method: str = "reply",
     **kwargs: Any,
 ) -> None:
     if emoji:
@@ -188,6 +192,10 @@ async def _send_with_reaction(
                     "chat_id": message.chat.id,
                     "text": text,
                     "receiver_user_id": user_id,
+                    "parse_mode": kwargs.get("parse_mode", "HTML"),
+                    "reply_parameters": {
+                        "message_id": message.message_id
+                    }
                 }
                 res = await client.post(
                     f"https://api.telegram.org/bot{bot_token}/sendMessage",
@@ -201,11 +209,9 @@ async def _send_with_reaction(
         except Exception as exc:
             print("[EFÊMERO EXCEÇÃO]:", exc)
 
-    # Error/status notifications must not depend on a moderated-away link.
-    safe_method = method.replace("reply", "answer", 1) if method.startswith("reply") else method
-    responder = getattr(message, safe_method, None)
+    responder = getattr(message, method, None)
     if not responder:
-        raise AttributeError(f"Message object has no method '{safe_method}'")
+        raise AttributeError(f"Message object has no method '{method}'")
 
     try:
         await responder(text, **kwargs)
@@ -231,13 +237,29 @@ async def handle_download_error(
     emoji: str = "👎",
     business_id: Optional[int] = None,
     skip_if_business: bool = True,
-    method: str = "answer",
+    method: str = "reply",
     lang: Optional[str] = None,
+    error: Exception | None = None,
+    reason: str | None = None,
+    platform: str | None = None,
     **kwargs: Any,
 ) -> None:
     """Notify user about a failed download with a consistent reaction and message."""
     user_lang = lang or await _resolve_user_lang(message)
-    error_text = text or bm.something_went_wrong(lang=user_lang)
+    if text is not None:
+        error_text = text
+    else:
+        failure = classify_failure(reason) if reason else diagnostic_failure(error) if error is not None else best_failure()
+        if failure.reason == 'unknown':
+            collected = best_failure()
+            if collected.reason != 'unknown' or not failure.message:
+                failure = collected
+        reference = secrets.token_hex(4).upper()
+        platform = platform or platform_name(get_message_text(message))
+        error_text = bm.download_failure_message(failure.reason, platform=platform, reference=reference, lang=user_lang, diagnostic=failure)
+        logging.event('download_user_failure', failure_code=failure.reason, error_reference=reference,
+                      platform=platform or 'unknown', error_type=type(error).__name__ if error is not None else 'none')
+        kwargs.setdefault('parse_mode', 'HTML')
     await _send_with_reaction(
         message,
         error_text,
@@ -254,7 +276,7 @@ async def handle_video_too_large(
     *,
     business_id: Optional[int] = None,
     skip_if_business: bool = True,
-    method: str = "answer",
+    method: str = "reply",
     lang: Optional[str] = None,
     **kwargs: Any,
 ) -> None:
@@ -282,7 +304,7 @@ async def handle_download_backpressure_error(
     """Handle download queue/rate-limit errors with consistent UX."""
     if isinstance(exc, DownloadRateLimitError):
         if show_service_status:
-            await message.answer(build_rate_limit_text(exc.retry_after), allow_sending_without_reply=True)
+            await message.reply(build_rate_limit_text(exc.retry_after), allow_sending_without_reply=True)
         else:
             await handle_download_error(
                 message, business_id=message.business_connection_id
@@ -290,7 +312,7 @@ async def handle_download_backpressure_error(
         return
     if isinstance(exc, DownloadQueueBusyError):
         if show_service_status:
-            await message.answer(build_queue_busy_text(exc.position), allow_sending_without_reply=True)
+            await message.reply(build_queue_busy_text(exc.position), allow_sending_without_reply=True)
         else:
             await handle_download_error(
                 message, business_id=message.business_connection_id
@@ -300,7 +322,7 @@ async def handle_download_backpressure_error(
         if too_large_handler is not None:
             await too_large_handler()
         elif too_large_text is not None:
-            await message.answer(too_large_text, allow_sending_without_reply=True)
+            await message.reply(too_large_text, allow_sending_without_reply=True)
         else:
             await handle_video_too_large(
                 message, business_id=message.business_connection_id
@@ -401,7 +423,7 @@ def make_status_text_progress_updater(
         state["last"] = now
         await update_text(build_progress_status(label, progress))
 
-    return _on_progress
+    return _bind_locale(_on_progress)
 
 
 def make_retry_status_notifier(
@@ -525,13 +547,13 @@ def _format_bytes(num_bytes: int) -> str:
 
 def _format_eta(seconds: Optional[float]) -> str:
     if seconds is None:
-        return "ETA: --:--"
+        return _t('handlers.telegram_ui_utils._format_eta.70b946e2', None)
     total = max(0, int(seconds))
     minutes, sec = divmod(total, 60)
     hours, minutes = divmod(minutes, 60)
     if hours > 0:
-        return f"ETA: {hours:02d}:{minutes:02d}:{sec:02d}"
-    return f"ETA: {minutes:02d}:{sec:02d}"
+        return _t('handlers.telegram_ui_utils._format_eta.66a39415', None, p0=f'{hours:02d}', p1=f'{minutes:02d}', p2=f'{sec:02d}')
+    return _t('handlers.telegram_ui_utils._format_eta.e46022fc', None, p0=f'{minutes:02d}', p1=f'{sec:02d}')
 
 
 def _format_eta_short(seconds: Optional[float]) -> str:
@@ -547,9 +569,7 @@ def _format_eta_short(seconds: Optional[float]) -> str:
 
 def build_queue_status(label: str, ticket: QueueTicket) -> str:
     return (
-        f"Queueing {label}...\n"
-        f"Position: {ticket.position}\n"
-        f"Workers: {ticket.active_workers}"
+        _t('handlers.telegram_ui_utils.build_queue_status.c9303366', None, p0=label, p1=ticket.position, p2=ticket.active_workers)
     )
 
 
@@ -560,6 +580,8 @@ def _build_progress_bar(percent: float, width: int = 10) -> str:
 
 
 def build_progress_status(label: str, progress: DownloadProgress) -> str:
+    platform = label.rsplit(" ", 1)[0] if label.rsplit(" ", 1)[-1] in {"video", "audio", "photo"} else label
+    header = bm.media_transfer_status(platform)
     speed = _format_bytes(int(progress.speed_bps)) + "/s"
     downloaded = _format_bytes(progress.downloaded_bytes)
     if progress.total_bytes > 0:
@@ -567,27 +589,25 @@ def build_progress_status(label: str, progress: DownloadProgress) -> str:
         percent = (progress.downloaded_bytes / progress.total_bytes) * 100.0
         bar = _build_progress_bar(percent)
         return (
-            f"⬇️ {label}\n"
+            f"{header}\n"
             f"{bar} {percent:.0f}%\n"
             f"{downloaded} / {total} • {speed} • {_format_eta_short(progress.eta_seconds)}"
         )
     return (
-        f"⬇️ {label}\n{downloaded} • {speed} • {_format_eta_short(progress.eta_seconds)}"
+        f"{header}\n{downloaded} • {speed} • {_format_eta_short(progress.eta_seconds)}"
     )
 
 
 def build_rate_limit_text(retry_after: float) -> str:
     wait = max(1, int(round(retry_after)))
     return (
-        "Too many requests from your account right now.\n"
-        f"Please wait {wait}s and try again."
+        _t('handlers.telegram_ui_utils.build_rate_limit_text.57dca92e', None, p0=wait)
     )
 
 
 def build_queue_busy_text(position: int) -> str:
     return (
-        "The download queue is busy right now.\n"
-        f"Your next request position would be around #{position}."
+        _t('handlers.telegram_ui_utils.build_queue_busy_text.106a7b91', None, p0=position)
     )
 
 

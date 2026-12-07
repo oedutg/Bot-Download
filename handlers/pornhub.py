@@ -4,6 +4,7 @@ All yt-dlp and helper processes run within ph-proton, which has only a VPN
 interface, DNS 10.2.0.1 and no eth0 route. Tunnel failure never uses Contabo.
 The bot's other handlers continue to run in the original host namespace.
 """
+from i18n import t as _t
 import asyncio
 import json
 import logging
@@ -180,10 +181,8 @@ def _extract_video_url(text: str) -> str | None:
 async def show_pornhub_test_vpn(message: types.Message):
     if not message.from_user or message.from_user.id != ADMIN_ID:
         return
-    await message.answer(
-        "🔒 Router Pornhub: VPN fixa no namespace ph-proton.\n"
-        "DNS Proton 10.2.0.1. Este comando é apenas informativo; "
-        "/phvpn on e /phvpn off não alteram a conexão."
+    await message.reply(
+        _t('handlers.pornhub.show_pornhub_test_vpn.964cea95', None)
     )
 
 
@@ -367,14 +366,14 @@ async def _reply_with_cached_file(
     """Reuse Telegram's file_id; invalid IDs fall back to the VPN download."""
     try:
         if as_document:
-            return await message.answer_document(
+            return await message.reply_document(
                 document=file_id,
                 reply_markup=reply_markup,
                 caption=caption or None,
                 parse_mode=ParseMode.HTML,
                 allow_sending_without_reply=True,
             )
-        return await message.answer_video(
+        return await message.reply_video(
             video=file_id,
             reply_markup=reply_markup,
             caption=caption or None,
@@ -394,7 +393,7 @@ async def _reply_with_cached_file(
 async def handle_pornhub_media_button(call: types.CallbackQuery):
     """Respect per-chat switches; all source downloads stay in ph-proton."""
     if not call.from_user or call.from_user.id != ADMIN_ID:
-        await call.answer("Indisponível.", show_alert=True)
+        await call.answer(_t('handlers.eporner.handle_eporner_media_button.7d9b04e9', None), show_alert=True)
         return
     if not isinstance(call.message, types.Message) or not call.data:
         await call.answer()
@@ -423,9 +422,7 @@ async def handle_pornhub_media_button(call: types.CallbackQuery):
         permitted = user_settings.get("audio_button") == "on"
     if not permitted:
         await call.answer(
-            "Ative o botão nas configurações do bot."
-            if str(lang).lower().startswith("pt") else
-            "Enable this button in bot settings.",
+            _t('handlers.eporner.handle_eporner_media_button.c3b5bf03', None),
             show_alert=True,
         )
         return
@@ -436,7 +433,7 @@ async def handle_pornhub_media_button(call: types.CallbackQuery):
     status = None
     try:
         status = await message.answer(
-            bm.downloading_video_status(lang=lang),
+            bm.downloading_video_status(lang=lang, platform='Pornhub'),
             parse_mode=ParseMode.HTML,
         )
         bot_url = await get_bot_url(bot)
@@ -448,12 +445,12 @@ async def handle_pornhub_media_button(call: types.CallbackQuery):
             sent = None
             if cached_id:
                 await safe_edit_text(
-                    status, bm.uploading_status(lang=lang),
+                    status, bm.uploading_status(lang=lang, platform='Pornhub'),
                     parse_mode=ParseMode.HTML,
                 )
                 try:
                     if kind == "doc":
-                        sent = await message.answer_document(
+                        sent = await message.reply_document(
                             document=cached_id, caption=footer,
                             parse_mode=ParseMode.HTML,
                             reply_markup=_build_video_buttons(
@@ -462,7 +459,7 @@ async def handle_pornhub_media_button(call: types.CallbackQuery):
                             allow_sending_without_reply=True,
                         )
                     else:
-                        sent = await message.answer_audio(
+                        sent = await message.reply_audio(
                             audio=cached_id, caption=footer,
                             parse_mode=ParseMode.HTML,
                             allow_sending_without_reply=True,
@@ -478,7 +475,7 @@ async def handle_pornhub_media_button(call: types.CallbackQuery):
                         url, directory, prepare_preview=False
                     )
                     await safe_edit_text(
-                        status, bm.uploading_status(lang=lang),
+                        status, bm.uploading_status(lang=lang, platform='Pornhub'),
                         parse_mode=ParseMode.HTML,
                     )
                     caption = bm.captions(
@@ -486,7 +483,7 @@ async def handle_pornhub_media_button(call: types.CallbackQuery):
                         media.description, bot_url,
                     )
                     if kind == "doc":
-                        sent = await message.answer_document(
+                        sent = await message.reply_document(
                             FSInputFile(media.path),
                             caption=caption,
                             parse_mode=ParseMode.HTML,
@@ -502,8 +499,8 @@ async def handle_pornhub_media_button(call: types.CallbackQuery):
                             )
                     else:
                         mp3 = await _convert_video_to_mp3(media.path, directory)
-                        title = (media.description or "Audio").splitlines()[0][:100]
-                        sent = await message.answer_audio(
+                        title = (media.description or _t('handlers.eporner.handle_eporner_media_button.bc1b8890', None)).splitlines()[0][:100]
+                        sent = await message.reply_audio(
                             audio=FSInputFile(mp3, filename=f"{viewkey}.mp3"),
                             title=title,
                             caption=caption,
@@ -520,7 +517,7 @@ async def handle_pornhub_media_button(call: types.CallbackQuery):
         await handle_video_too_large(message, lang=lang)
     except Exception as exc:
         logger.warning("Pornhub button failed: %s", type(exc).__name__)
-        await handle_download_error(message, lang=lang)
+        await handle_download_error(message, error=exc, lang=lang)
     finally:
         await safe_delete_message(status)
 
@@ -560,7 +557,7 @@ async def download_pornhub_test(message: types.Message):
         ) or "pt"
         await react_to_message(message, "👾")
         status = await message.answer(
-            bm.downloading_video_status(lang=user_lang),
+            bm.downloading_video_status(lang=user_lang, platform='Pornhub'),
             parse_mode=ParseMode.HTML,
         )
 
@@ -581,7 +578,7 @@ async def download_pornhub_test(message: types.Message):
             cached_id = await db.get_file_id(selected_cache_key)
             if cached_id:
                 await safe_edit_text(
-                    status, bm.uploading_status(lang=user_lang),
+                    status, bm.uploading_status(lang=user_lang, platform='Pornhub'),
                     parse_mode=ParseMode.HTML,
                 )
                 await send_chat_action_if_needed(
@@ -608,7 +605,7 @@ async def download_pornhub_test(message: types.Message):
                     media = await _download_video(url, Path(tmp))
                     file = media.path
                     await safe_edit_text(
-                        status, bm.uploading_status(lang=user_lang),
+                        status, bm.uploading_status(lang=user_lang, platform='Pornhub'),
                         parse_mode=ParseMode.HTML,
                     )
                     await send_chat_action_if_needed(
@@ -624,7 +621,7 @@ async def download_pornhub_test(message: types.Message):
                         metadata=media, as_document=as_document,
                     )
                     if not as_document and file.suffix.lower() == ".mp4":
-                        sent = await message.answer_video(
+                        sent = await message.reply_video(
                             FSInputFile(file),
                             supports_streaming=True,
                             reply_markup=reply_markup,
@@ -644,7 +641,7 @@ async def download_pornhub_test(message: types.Message):
                             allow_sending_without_reply=True,
                         )
                     else:
-                        sent = await message.answer_document(
+                        sent = await message.reply_document(
                             FSInputFile(file),
                             reply_markup=reply_markup,
                             caption=caption or None,
@@ -678,6 +675,6 @@ async def download_pornhub_test(message: types.Message):
         # Avoid logging credentials, URLs or possibly sensitive page titles.
         logger.warning("Pornhub test failed: %s", type(exc).__name__)
         await safe_delete_message(status)
-        await handle_download_error(message, lang=user_lang)
+        await handle_download_error(message, error=exc, lang=user_lang)
     finally:
         lease.finish()

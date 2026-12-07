@@ -12,6 +12,7 @@ SERVICE_EMOJI = {
     "Other": "📦",
 }
 SERVICE_DISPLAY_NAMES = {
+    "audible": "Audible",
     "instagram": "Instagram",
     "threads": "Threads",
     "tiktok": "TikTok",
@@ -20,6 +21,7 @@ SERVICE_DISPLAY_NAMES = {
     "spotify": "Spotify",
     "pinterest": "Pinterest",
     "twitter": "X / Twitter",
+    "reddit": "Reddit",
 }
 VALID_STATS_PERIODS = {"Week", "Month", "Year"}
 VALID_STATS_MODES = {"total", "split"}

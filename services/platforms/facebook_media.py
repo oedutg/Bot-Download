@@ -6,6 +6,8 @@ here. Browser authentication is opt-in only, passed by the admin's private-chat
 message handler. Never share authenticated media through Telegram file_id cache.
 """
 from __future__ import annotations
+import tempfile
+from pathlib import Path
 
 import asyncio
 import hashlib
@@ -350,49 +352,51 @@ def _facebook_profile_post_json(data: object, url: str) -> dict | None:
 async def _facebook_profile_post_metadata(
     url: str, browser_profile: Optional[str] = None,
 ) -> dict | None:
-    """Get post-bound media IDs independently before the actual download.
+    """Read the requested post object, never gallery-dl's unscoped metadata.
 
-    A downloaded gallery sidecar can consistently reference its own photo
-    even if the Facebook session was redirected to an unrelated post or login
-    screen. Requiring a separate read of the *requested post* to identify the
-    same photo prevents accepting that sort of mismatch. Failure is denial.
+    gallery-dl supplies its HTTP/cookie transport and writes the initial page.
+    Its selected photo and JSON output are intentionally ignored. Private HTML
+    is confined to a temporary directory removed even on failure/cancellation.
     """
-    if not _facebook_profile_post_id(url):
+    source_id = _facebook_profile_post_id(url)
+    if not source_id:
         return None
+    from services.platforms.facebook_post_identity import extract_post_identity, MAX_HTML
     from services.platforms.universal_extractor import GDL_BIN, _DEFAULT_UA
-    binary = GDL_BIN if os.path.isfile(GDL_BIN) else "gallery-dl"
-    command = [
-        binary, "--dump-json", "--range", "1-10",
-        "--user-agent", _DEFAULT_UA,
-        "-o", "extractor.facebook.videos=ytdl",
-        *(
-            ["--cookies-from-browser", f"firefox:{browser_profile}"]
-            if browser_profile else []
-        ),
-        url,
-    ]
-    proc = None
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *command, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-        )
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=75)
-        if proc.returncode != 0 or len(stdout) > 2_000_000:
+    binary = os.path.abspath(GDL_BIN) if os.path.isfile(GDL_BIN) else "gallery-dl"
+    with tempfile.TemporaryDirectory(prefix="fb-post-identity-") as work:
+        command = [
+            binary, "--config-ignore", "--write-pages", "--dump-json",
+            "--range", "1-1", "--retries", "0", "--http-timeout", "20",
+            "--user-agent", _DEFAULT_UA,
+            *(["--cookies-from-browser", f"firefox:{browser_profile}"]
+              if browser_profile else []),
+            url,
+        ]
+        proc = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *command, cwd=work, stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+            await asyncio.wait_for(proc.communicate(), timeout=75)
+            # gallery-dl 1.32.14 numbers response dumps starting at 01.
+            # Never inspect later photo/set pages selected by its flawed parser.
+            pages = list(Path(work).glob("01_*.txt"))
+            if len(pages) != 1 or pages[0].stat().st_size > MAX_HTML:
+                return None
+            html = pages[0].read_text(encoding="utf-8", errors="replace")
+            record = extract_post_identity(html, source_id)
+            if record is None:
+                logging.warning("Facebook requested post object was not verified")
+            return record
+        except (OSError, ValueError, asyncio.TimeoutError):
+            logging.warning("Facebook post-bound HTML preflight failed")
             return None
-        data = json.loads(stdout)
-    except (OSError, ValueError, asyncio.TimeoutError):
-        logging.warning("Facebook profile post preflight failed")
-        return None
-    finally:
-        if proc is not None and proc.returncode is None:
-            proc.kill()
-            await proc.communicate()
-
-    record = _facebook_profile_post_json(data, url)
-    if record is None:
-        logging.warning("Facebook profile preflight post/media identity check failed")
-    return record
+        finally:
+            if proc is not None and proc.returncode is None:
+                proc.kill()
+                await proc.communicate()
 
 async def _facebook_profile_post_expected_photo_ids(
     url: str, browser_profile: Optional[str] = None,
@@ -470,80 +474,80 @@ async def _download_facebook_profile_post_photos(
     url: str, output_dir: str, post_id: str,
     *, browser_profile: Optional[str], gallery_downloader,
 ):
-    """Download a validated post's photo by *exact* Facebook photo ID.
-
-    gallery-dl may select a different photo when given a profile post URL.
-    For one photo, first resolve its numeric fbid from the post page, then
-    fetch the photo URL directly and require the local file and JSON sidecar
-    to have that exact id. Multi-photo posts use the stricter post album path
-    until each individual item can be tied to the album.
-    """
+    """Download only the ordered photo IDs bound to the requested post object."""
     record = await _facebook_profile_post_metadata(url, browser_profile)
-    if not record:
-        logging.warning("Facebook profile post lacked valid preflight metadata")
-        return None
 
+    requested = _facebook_profile_post_id(url)
+    if browser_profile and requested and os.getenv("FACEBOOK_ALBUM_BROWSER", "").strip() == "1":
+        visible = await _fb85_chrome_post_photos(url)
+        if len(visible) >= 2:
+            album = f"pcb.{requested}"
+            set_url = f"https://www.facebook.com/photo/?fbid={visible[0]}&set={album}&setextract"
+            cap = FACEBOOK_BROWSER_ALBUM_MAX
+            data = await _fb85_gallery_json(set_url, browser_profile, timeout=75, max_items=cap)
+            verified = _fb85_album_route_ids(data, album, (), allow_capped_tail=True, max_items=cap)
+            bound = record if record and record.get("source_post_id") == requested else None
+            known = tuple(str(i) for i in bound.get("ids", ())) if bound else ()
+            if (verified and verified[:len(visible)] == visible
+                    and (not known or verified[:len(known)] == known)):
+                result = await _fb85_download_verified_set(
+                    set_url, url, output_dir, post_id + "-browser", verified,
+                    (bound.get("description") or "") if known else "",
+                    browser_profile=browser_profile, gallery_downloader=gallery_downloader,
+                    max_items=cap,
+                )
+                if result:
+                    result.facebook_browser_album = True
+                    if len(verified) == cap:
+                        last = next((x[2] for x in reversed(data) if x[0] == 3), {})
+                        nxt = str(last.get("next_photo_id") or "")
+                        result.facebook_album_truncated = bool(nxt and nxt not in verified)
+                    logging.info("Facebook Chrome route recovered %s verified photos", len(verified))
+                    return result
+    if not record or record.get("source_post_id") != _facebook_profile_post_id(url):
+        logging.warning("Facebook profile post lacked post-bound metadata")
+        return None
     ids = record["ids"]
-    if len(ids) == 1:
-        photo_id = ids[0]
-        # Photo ID comes exclusively from the validated post metadata, not
-        # from a user-controlled URL, and is strictly numerical.
+    if not 1 <= len(ids) <= 10 or len(set(ids)) != len(ids):
+        return None
+    combined = None
+    items = []
+    for photo_id in ids:
+        if not str(photo_id).isdigit():
+            return None
+        # Separate directories avoid accumulating earlier photos on album reads.
+        photo_dir = os.path.join(output_dir, f"post-photo-{photo_id}")
+        os.makedirs(photo_dir, exist_ok=True)
         direct_url = f"https://www.facebook.com/photo/?fbid={photo_id}&set="
         result = await gallery_downloader(
-            direct_url, output_dir, post_id,
+            direct_url, photo_dir, post_id,
             facebook_browser_profile=browser_profile,
         )
         if not result or len(result.media_list) != 1:
-            logging.warning("Facebook profile post direct photo extraction failed")
             return None
         item = result.media_list[0]
-        photo_path = item.url
-        if (
-            item.type != "photo"
-            or os.path.splitext(os.path.basename(photo_path))[0] != photo_id
-            or not os.path.isfile(photo_path)
-        ):
-            logging.warning("Facebook direct photo ID mismatch")
+        if (item.type != "photo" or not os.path.isfile(item.url)
+                or os.path.splitext(os.path.basename(item.url))[0] != photo_id):
             return None
         try:
-            with open(photo_path + ".json", "r", encoding="utf-8") as stream:
+            with open(item.url + ".json", encoding="utf-8") as stream:
                 metadata = json.load(stream)
         except (OSError, ValueError):
-            logging.warning("Facebook direct photo metadata missing")
             return None
-        if (
-            not isinstance(metadata, dict)
-            or str(metadata.get("id")) != photo_id
-            or _facebook_login_prompt(metadata)
-        ):
-            logging.warning("Facebook direct photo metadata ID mismatch")
+        if (not isinstance(metadata, dict) or str(metadata.get("id")) != photo_id
+                or _facebook_login_prompt(metadata)):
             return None
-    else:
-        # For albums, never accept a self-consistent but unrelated gallery;
-        # check the complete ID set against the independently parsed post.
-        result = await gallery_downloader(
-            url, output_dir, post_id,
-            facebook_browser_profile=browser_profile,
-            facebook_expected_photo_ids=ids,
-        )
-        if not result or len(result.media_list) != len(ids):
-            return None
-
-    # The photo's own caption can differ from the sharing post's text.
-    # For albums, compare the independent preflight and download-side metadata:
-    # do not display a potentially unrelated caption when the reads disagree.
-    if len(ids) > 1:
-        expected_text = record["description"].strip()
-        actual_text = result.description.strip() if isinstance(result.description, str) else ""
-        if actual_text != expected_text:
-            logging.warning("Facebook album caption mismatched independent extraction")
-            result.description = ""
-        else:
-            result.description = expected_text
-    elif record["description"]:
-        result.description = record["description"]
-    logging.info("Facebook profile post photos verified by preflight IDs")
-    return result
+        items.append(item)
+        if combined is None:
+            combined = result
+    combined.media_list = items
+    for index, item in enumerate(items):
+        item.index = index
+    # Blank is deliberate when no post-bound message was found. Do not fall
+    # back to a different photo owner's caption or a generic page text node.
+    combined.description = record["description"]
+    logging.info("Facebook photos verified against requested post object")
+    return combined
 
 
 def _verified_facebook_group_photos(url: str, paths: list[str]) -> bool:
@@ -638,11 +642,11 @@ def _facebook_gallery_first_conflicts_with_post(url: str, paths: list[str]) -> b
 
 
 def facebook_gallery_arguments(
-    browser_profile: Optional[str] = None,
+    browser_profile: Optional[str] = None, *, max_items: int = 10,
 ) -> list[str]:
     """gallery-dl flags for a single Facebook media post or gallery."""
     args = [
-        "--range", "1-10",
+        "--range", f"1-{max_items}",
         "-o", "extractor.facebook.videos=ytdl",
     ]
     if browser_profile:
@@ -747,7 +751,7 @@ async def download_facebook_media(
         # The generic Universal redirect client cannot reliably resolve /share/r/.
         resolved = await _resolve_facebook_short_link(url) if _needs_redirect(url) else url
         if resolved and _is_facebook_media_link(resolved):
-            target = resolved
+            target = _canonical_fb_media_url(resolved) or resolved
         else:
             logging.warning("Facebook short link did not resolve to a media post")
             return None
@@ -889,3 +893,192 @@ async def download_facebook_media(
             target, output_dir=output_dir, on_progress=on_progress, post_id=post_id,
         )
 
+
+
+import asyncio, json, os, re, signal
+FACEBOOK_BROWSER_ALBUM_MAX = 30
+
+
+async def _fb85_gallery_json(url: str, browser_profile: Optional[str], *, timeout=75, max_items=10):
+    from services.platforms.universal_extractor import GDL_BIN, _DEFAULT_UA
+    binary = GDL_BIN if os.path.isfile(GDL_BIN) else "gallery-dl"
+    command = [
+        binary, "--dump-json", "--range", f"1-{max_items}",
+        "--user-agent", _DEFAULT_UA,
+        "-o", "extractor.facebook.videos=ytdl",
+        *(
+            ["--cookies-from-browser", f"firefox:{browser_profile}"]
+            if browser_profile else []
+        ),
+        url,
+    ]
+    proc = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *command, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        if proc.returncode != 0 or len(stdout) > 2_000_000:
+            return None
+        data = json.loads(stdout)
+    except (OSError, ValueError, asyncio.TimeoutError):
+        logging.warning("Facebook profile post preflight failed")
+        return None
+    finally:
+        if proc is not None and proc.returncode is None:
+            proc.kill()
+            await proc.communicate()
+
+    return data
+
+def _fb85_album_route_ids(
+    data, album: str, prefix: tuple[str, ...], *, allow_capped_tail: bool = False, max_items: int = 10,
+) -> tuple[str, ...] | None:
+    """Verify an ordered set against the requested post token and any known prefix."""
+    if not isinstance(data, list):
+        return None
+    photos = []
+    for entry in data:
+        if not isinstance(entry, (list, tuple)) or not entry or entry[0] == -1:
+            return None
+        if entry[0] == 3:
+            if len(entry) < 3 or not isinstance(entry[2], dict):
+                return None
+            photos.append(entry[2])
+    ids = tuple(str(photo.get("id") or "") for photo in photos)
+    if (
+        not len(prefix) < len(ids) <= max_items or ids[:len(prefix)] != prefix
+        or len(set(ids)) != len(ids)
+        or any(not re.fullmatch(r"[0-9]+", ident) for ident in ids)
+    ):
+        return None
+    for i, photo in enumerate(photos):
+        if _facebook_login_prompt(photo) or str(photo.get("set_id") or "") != album:
+            return None
+        nxt = str(photo.get("next_photo_id") or "")
+        if nxt and nxt not in ({ids[i + 1]} if i + 1 < len(ids) else {ids[0], ids[-1]}):
+            if not (allow_capped_tail and len(ids) == max_items and i == max_items - 1
+                    and re.fullmatch(r"[0-9]+", nxt) and nxt not in ids):
+                return None
+    return ids
+
+def _fb85_verify_photos(
+    url: str, paths: list[str], expected_ids: tuple[str, ...] | None = None,
+    *, max_items: int = 10,
+) -> bool:
+    """Allow only photos traceable to the requested profile publication.
+
+    The gallery-dl post parser places the photo link extracted from the
+    publication into post_photo metadata. For a single-photo share the photo
+    owner may differ from the sharing profile, and set_id may be empty.
+    For multi-photo sets require pcb.<POST_ID> album identity.
+    """
+    post_id = _facebook_profile_post_id(url)
+    # A sidecar validating against itself is not sufficient: require the
+    # separate post-bound metadata read to agree on the complete photo set.
+    if (
+        not post_id or not 1 <= len(paths) <= max_items
+        or not expected_ids or len(paths) != len(expected_ids)
+        or set(expected_ids) != {
+            os.path.splitext(os.path.basename(path))[0] for path in paths
+        }
+    ):
+        return False
+    expected_set = f"pcb.{post_id}"
+    multi = len(paths) > 1
+    for path in paths:
+        photo_id, ext = os.path.splitext(os.path.basename(path))
+        if ext.lower() not in {".jpg", ".jpeg", ".png", ".webp"} or not photo_id.isdigit():
+            return False
+        try:
+            with open(path + ".json", "r", encoding="utf-8") as stream:
+                metadata = json.load(stream)
+        except (OSError, ValueError):
+            return False
+        if not isinstance(metadata, dict) or str(metadata.get("id")) != photo_id:
+            return False
+        if _facebook_login_prompt(metadata):
+            return False
+        set_id = str(metadata.get("set_id") or "")
+        # Single photo with no album token: require exact source photo ID.
+        if not multi and set_id == "":
+            if _facebook_profile_photo_link_id(metadata.get("post_photo")) != photo_id:
+                return False
+        else:
+            # Never allow a photo set belonging to a different publication.
+            if set_id != expected_set:
+                return False
+            if f"({expected_set})" not in os.path.basename(os.path.dirname(path)):
+                return False
+    return True
+
+async def _fb85_chrome_post_photos(url: str) -> tuple[str, ...]:
+    """Use the separately installed, unprivileged Chrome probe; no cookie sharing."""
+    post = _facebook_profile_post_id(url)
+    probe = "/opt/bot-facebook-browser/probe.py"
+    executable = "/opt/bot-facebook-browser/venv/bin/python"
+    if not post or not os.path.isfile(probe) or not os.path.isfile(executable):
+        return ()
+    proc = None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "/usr/sbin/runuser", "-u", "botfbbrowser", "--", executable, probe, url,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}, cwd="/", start_new_session=True,
+        )
+        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=40)
+        if proc.returncode or len(stdout) > 4096:
+            return ()
+        result = json.loads(stdout)
+        if not isinstance(result, dict) or result.get("post") != post:
+            return ()
+        ids = result.get("photos")
+        if (not isinstance(ids, list) or not 1 <= len(ids) <= 10
+                or not all(isinstance(i, str) and re.fullmatch(r"[0-9]{1,32}", i) for i in ids)
+                or len(set(ids)) != len(ids)):
+            return ()
+        return tuple(ids)
+    except (OSError, ValueError, asyncio.TimeoutError):
+        return ()
+    finally:
+        if proc is not None and proc.returncode is None:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            await proc.wait()
+
+async def _fb85_download_verified_set(
+    set_url, post_url, output_dir, post_id, expected_ids, description,
+    *, browser_profile, gallery_downloader, max_items=10,
+):
+    range_option = {"facebook_album_max": max_items} if max_items > 10 else {}
+    result = await gallery_downloader(
+        set_url, output_dir, post_id + "-set",
+        facebook_browser_profile=browser_profile,
+        facebook_expected_photo_ids=expected_ids,
+        **range_option,
+    )
+    if not result or not all(item.type == "photo" and os.path.isfile(item.url)
+                             and os.path.getsize(item.url) > 0 for item in result.media_list):
+        return None
+    if not _fb85_verify_photos(
+        post_url, [item.url for item in result.media_list], expected_ids, max_items=max_items,
+    ):
+        return None
+    positions = {ident: i for i, ident in enumerate(expected_ids)}
+    result.media_list.sort(key=lambda item: positions[os.path.splitext(os.path.basename(item.url))[0]])
+    result.description = description
+    return result
+
+def facebook_album_batches(items):
+    """Keep order using Telegram media groups of 2–10; never leave a singleton."""
+    offset = 0
+    while len(items) - offset > 10:
+        remaining = len(items) - offset
+        size = 9 if remaining == 11 else 10
+        yield items[offset:offset + size]
+        offset += size
+    if offset < len(items):
+        yield items[offset:]

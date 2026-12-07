@@ -31,3 +31,17 @@ logs/
 .runtime_state.json
 *.dump
 backups/
+
+# Sessões locais, perfis e credenciais: nunca versionar.
+.env.*
+!.env.example
+!scripts/.env.backup.example
+.arl
+.netrc
+*.pem
+*.key
+*.p12
+*.pfx
+/browser-profiles/
+/profiles/
+/cookies*.json

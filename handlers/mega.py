@@ -1,4 +1,5 @@
 """Handle public MEGA links in Telegram messages."""
+from i18n import t as _t
 import asyncio
 import hashlib
 import logging
@@ -79,13 +80,11 @@ async def handle_mega(message: types.Message):
 
         if cached_file_id:
             try:
-                await message.answer_document(
+                await message.reply_document(
                     allow_sending_without_reply=True,
                     document=cached_file_id,
                     caption=(
-                        "📄 Arquivo baixado do MEGA"
-                        if str(lang).lower().startswith("pt")
-                        else "📄 File downloaded from MEGA"
+                        _t('handlers.mega.handle_mega.d6c00b58', None)
                     ),
                     parse_mode="HTML",
                 )
@@ -96,8 +95,8 @@ async def handle_mega(message: types.Message):
                 return
 
         etapa = "mensagem_status"
-        status = await message.answer(
-            bm.downloading_file_status(lang),
+        status = await message.reply(
+            bm.downloading_file_status(lang, platform='MEGA'),
             allow_sending_without_reply=True,
             parse_mode="HTML",
         )
@@ -113,14 +112,12 @@ async def handle_mega(message: types.Message):
 
                 etapa = "atualizacao_status"
                 await status.edit_text(
-                    bm.uploading_file_status(lang),
+                    bm.uploading_file_status(lang, platform='MEGA'),
                     parse_mode="HTML",
                 )
 
                 descricao = (
-                    "Arquivo baixado do MEGA"
-                    if str(lang).lower().startswith("pt")
-                    else "File downloaded from MEGA"
+                    _t('handlers.mega.handle_mega.b54d4377', None)
                 )
 
                 caption = bm.captions(
@@ -130,7 +127,7 @@ async def handle_mega(message: types.Message):
                 )
 
                 etapa = "envio_telegram"
-                sent = await message.answer_document(
+                sent = await message.reply_document(
                     FSInputFile(file),
                     allow_sending_without_reply=True,
                     caption=caption,
@@ -161,8 +158,7 @@ async def handle_mega(message: types.Message):
         if status is not None:
             try:
                 await status.edit_text(
-                    "❌ Não foi possível baixar ou enviar "
-                    "esse arquivo do MEGA."
+                    _t('handlers.mega.handle_mega.1cd2d2c8', None)
                 )
             except Exception:
                 pass
