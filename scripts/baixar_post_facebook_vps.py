@@ -4,7 +4,6 @@ import argparse
 import asyncio
 import json
 import os
-import re
 import subprocess
 import sys
 from datetime import datetime
@@ -18,8 +17,8 @@ if not (BASE / "venv/bin/gallery-dl").is_file():
     BASE = BASE.parent
 sys.path.insert(0, str(BASE))
 
-from dotenv import load_dotenv
-from services.platforms.facebook_media import (
+from dotenv import load_dotenv  # noqa: E402
+from services.platforms.facebook_media import (  # noqa: E402
     _facebook_group_post_id,
     _facebook_profile_post_id,
     _is_facebook_media_link,

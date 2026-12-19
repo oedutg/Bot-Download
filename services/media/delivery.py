@@ -254,8 +254,8 @@ def make_video_or_document_senders(
     Callable[[types.Message], str | None],
 ]:
     """Build the (send_cached, send_downloaded, extract_file_id) triple shared
-    by the single-video message flows: as_document switches reply_document
-    (with disable_content_type_detection) vs reply_video, and a cached send
+    by the single-video message flows: as_document switches answer_document
+    (with disable_content_type_detection) vs answer_video, and a cached send
     that hits TelegramBadRequest resolves to None so the flow re-downloads."""
 
     async def send_cached(file_id: str) -> types.Message | None:
@@ -389,9 +389,14 @@ async def send_cached_media_entries(
 
     if len(entries) > 1:
         last_sent_message = None
-        for offset in range(0, len(entries), 10):
-            batch = entries[offset:offset + 10]
+        offset = 0
+        while offset < len(entries):
+            remaining = len(entries) - offset
+            # Telegram albums require 2–10 items. Avoid leaving a singleton.
+            batch_size = 9 if remaining == 11 else min(10, remaining)
+            batch = entries[offset:offset + batch_size]
             video_kwargs_by_index: dict[int, dict[str, Any]] = {}
+            thumbnail_paths: list[str] = []
             if not as_document:
                 video_indexes = [
                     index
@@ -408,52 +413,60 @@ async def send_cached_media_entries(
                         for res in results
                     ]
                     video_kwargs_by_index = dict(zip(video_indexes, kwargs_list))
+                    thumbnail_paths = [res[1] for res in results if isinstance(res, (tuple, list)) and res[1]]
 
-            media_group = MediaGroupBuilder()
-            for index, entry in enumerate(batch):
-                media_kind = str(entry[kind_key])
-                media_ref = resolve_media_input(
-                    entry,
-                    file_id_key=file_id_key,
-                    path_key=path_key,
-                    url_key=url_key,
-                )
-                
-                # Coloca a legenda no primeiro item do primeiro lote
-                item_caption = caption if (offset == 0 and index == 0) else None
-
-                if as_document:
-                    media_group.add_document(media=media_ref, caption=item_caption, parse_mode=parse_mode or "HTML")
-                elif media_kind == "video":
-                    v_kwargs = video_kwargs_by_index.get(index, {})
-                    media_group.add_video(
-                        media=media_ref,
-                        caption=item_caption,
-                        parse_mode=parse_mode or "HTML",
-                        **v_kwargs,
+            try:
+                media_group = MediaGroupBuilder()
+                for index, entry in enumerate(batch):
+                    media_kind = str(entry[kind_key])
+                    media_ref = resolve_media_input(
+                        entry,
+                        file_id_key=file_id_key,
+                        path_key=path_key,
+                        url_key=url_key,
                     )
-                else:
-                    media_group.add_photo(media=media_ref, caption=item_caption, parse_mode=parse_mode or "HTML")
 
-            # Standalone group send: the original link may already have
-            # been removed by an anti-spam moderation bot.
-            send_kwargs = {"media": media_group.build()}
-            sent_group = await message.answer_media_group(**send_kwargs)
-            last_sent_message = sent_group[-1] if sent_group else None
+                    # Coloca a legenda no primeiro item do primeiro lote
+                    item_caption = caption if (offset == 0 and index == 0) else None
 
-            await asyncio.gather(*(
-                _cache_sent_entry(
-                    db_service,
-                    entry,
-                    sent_msg,
-                    kind_key=kind_key,
-                    cache_key_key=cache_key_key,
-                    cached_key=cached_key,
-                )
-                for sent_msg, entry in zip(sent_group, batch)
-            ))
+                    if as_document:
+                        media_group.add_document(media=media_ref, caption=item_caption, parse_mode=parse_mode or "HTML")
+                    elif media_kind == "video":
+                        v_kwargs = video_kwargs_by_index.get(index, {})
+                        media_group.add_video(
+                            media=media_ref,
+                            caption=item_caption,
+                            parse_mode=parse_mode or "HTML",
+                            **v_kwargs,
+                        )
+                    else:
+                        media_group.add_photo(media=media_ref, caption=item_caption, parse_mode=parse_mode or "HTML")
 
+                # Standalone group send: the original link may already have
+                # been removed by an anti-spam moderation bot.
+                send_kwargs = {"media": media_group.build()}
+                sent_group = await message.answer_media_group(**send_kwargs)
+                last_sent_message = sent_group[-1] if sent_group else None
 
+                await asyncio.gather(*(
+                    _cache_sent_entry(
+                        db_service,
+                        entry,
+                        sent_msg,
+                        kind_key=kind_key,
+                        cache_key_key=cache_key_key,
+                        cached_key=cached_key,
+                    )
+                    for sent_msg, entry in zip(sent_group, batch)
+                ))
+            finally:
+                for thumbnail_path in thumbnail_paths:
+                    try:
+                        Path(thumbnail_path).unlink(missing_ok=True)
+                    except OSError:
+                        pass
+
+            offset += batch_size
 
         return last_sent_message
 

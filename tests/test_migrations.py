@@ -193,3 +193,30 @@ def test_redundant_analytics_index_migration_downgrade_recreates_missing(monkeyp
     assert create_index.call_count == 2
     create_index.assert_any_call("ix_analytics_events_created_at", "analytics_events", ["created_at"], unique=False)
     create_index.assert_any_call("ix_analytics_events_action_name", "analytics_events", ["action_name"], unique=False)
+
+
+def test_music_button_migration_creates_default_for_fresh_schema(monkeypatch):
+    module = _load_migration_module("20261218_000011_add_music_button_setting.py")
+    add_column = Mock()
+    monkeypatch.setattr(module.op, "add_column", add_column)
+    monkeypatch.setattr(module, "_has_music_button", lambda: False)
+
+    module.upgrade()
+
+    add_column.assert_called_once()
+    table, column = add_column.call_args.args
+    assert table == "settings"
+    assert column.name == "music_button"
+    assert column.nullable is False
+    assert column.server_default.arg == "off"
+
+
+def test_music_button_migration_preserves_existing_column(monkeypatch):
+    module = _load_migration_module("20261218_000011_add_music_button_setting.py")
+    add_column = Mock()
+    monkeypatch.setattr(module.op, "add_column", add_column)
+    monkeypatch.setattr(module, "_has_music_button", lambda: True)
+
+    module.upgrade()
+
+    add_column.assert_not_called()

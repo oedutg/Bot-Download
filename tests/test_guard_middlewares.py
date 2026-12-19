@@ -161,8 +161,11 @@ async def test_antiflood_prunes_stale_users(monkeypatch):
     assert 3 in tracked_user_ids
 
 
-def test_middleware_order_puts_antiflood_first():
-    assert middlewares.__all__[0].__name__ == "AntifloodMiddleware"
+def test_middleware_order_localizes_before_flood_and_flood_before_other_guards():
+    names = middlewares.__all__
+    assert names.index("LocalizationMiddleware") < names.index("AntifloodMiddleware")
+    assert names.index("AntifloodMiddleware") < names.index("UserBannedMiddleware")
+    assert names.index("AntifloodMiddleware") < names.index("ChatTrackerMiddleware")
 
 
 @pytest.mark.asyncio

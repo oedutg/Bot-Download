@@ -27,8 +27,10 @@ class PrivateChatGuardMiddleware(BaseMiddleware):
         if not isinstance(event, Message):
             return await handler(event, data)
 
-        # Ignora completamente mensagens/publicacoes de canais
-        if event.chat.type == ChatType.CHANNEL:
+        # Channel posts mirrored into their linked discussion groups arrive
+        # as automatic forwards (chat.type == SUPERGROUP). Never download
+        # links from these broadcasts or reply in their comment threads.
+        if event.chat.type == ChatType.CHANNEL or getattr(event, "is_automatic_forward", False) is True:
             return None
 
         if event.chat.type == ChatType.PRIVATE:
@@ -82,7 +84,7 @@ class PrivateChatGuardMiddleware(BaseMiddleware):
         # Recupera o idioma preferido do usuário das configurações ou do Telegram
         user_settings = data.get("user_settings", {})
         user_lang = user_settings.get("language") or (
-            event.from_user.language_code if event.from_user else "en"
+            getattr(event.from_user, "language_code", None) or "en"
         )
 
         # Antispam managers may delete the user's link before we finish

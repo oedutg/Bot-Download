@@ -1,5 +1,3 @@
-import os
-import re
 import json
 import subprocess
 
@@ -23,7 +21,7 @@ def extract_instagram_media(url: str):
             clean_url
         ]
         proc = subprocess.run(cmd_gallery, capture_output=True, text=True, timeout=15)
-        
+
         if proc.returncode == 0 and proc.stdout.strip():
             for line in proc.stdout.strip().split("\n"):
                 if not line.strip():
@@ -62,10 +60,10 @@ def extract_instagram_media(url: str):
             clean_url
         ]
         proc = subprocess.run(cmd_ytdlp, capture_output=True, text=True, timeout=15)
-        
+
         if proc.returncode == 0 and proc.stdout.strip():
             info = json.loads(proc.stdout)
-            
+
             if "entries" in info and info["entries"]:
                 for entry in info["entries"]:
                     if entry and entry.get("url"):

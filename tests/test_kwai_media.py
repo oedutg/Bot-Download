@@ -52,9 +52,9 @@ def test_reads_escaped_video_url_with_signed_query():
     assert kwai_media._extract_media_url(page) == wanted
 
 
-def test_reads_unlabelled_mp4_as_fallback():
+def test_rejects_unlabelled_mp4_as_unverified_recommendation():
     wanted = "https://aws-br-cdn.kwai.net/upic/clip.mp4?tag=abc"
-    assert kwai_media._extract_media_url(f"<script>const video = '{wanted}';</script>") == wanted
+    assert kwai_media._extract_media_url(f"<script>const video = '{wanted}';</script>") is None
 
 
 def test_rejects_external_hosts_and_images():
@@ -69,27 +69,40 @@ def test_rejects_external_hosts_and_images():
     ) is None
 
 
-@pytest.mark.asyncio
-async def test_short_share_redirect_uses_target_post_metadata(monkeypatch):
-    final = "https://www.kwai.com/@gabyvalence/video/5200118832330956026"
-    wanted = "https://aws-br-cdn.kwai.net/upic/wanted.mp4?tag=signed"
-    page = (
+SHORT = "https://k.kwai.com/p/CMtEC74X"
+CANONICAL = "https://www.kwai.com/@gabyvalence/video/5200118832330956026"
+TRACKED = CANONICAL + "?share_uid=123"
+MEDIA = "https://aws-br-cdn.kwai.net/upic/wanted.mp4?tag=signed"
+
+
+def _verified_page(media=MEDIA, post=CANONICAL):
+    escaped = media.replace("&", "&amp;")
+    return (
+        f'<meta property="og:url" content="{post}">'
         '<meta property="og:description" content="Video de teste">'
-        f'<script>{{"videoUrl":"{wanted}"}}</script>'
+        f'<meta property="og:video" content="{escaped}">'
     )
 
-    class FakeResponse:
-        status = 200
-        url = final
 
-        async def __aenter__(self):
-            return self
+class FakeResponse:
+    def __init__(self, url, body="", status=200, headers=None):
+        self.url = url
+        self.body = body
+        self.status = status
+        self.headers = headers or {}
 
-        async def __aexit__(self, *_args):
-            return False
+    async def __aenter__(self):
+        return self
 
-        async def text(self, **_kwargs):
-            return page
+    async def __aexit__(self, *_args):
+        return False
+
+    async def text(self, **_kwargs):
+        return self.body
+
+
+def _mock_share(monkeypatch, body, *, location=TRACKED):
+    requested_urls = []
 
     class FakeSession:
         async def __aenter__(self):
@@ -99,151 +112,84 @@ async def test_short_share_redirect_uses_target_post_metadata(monkeypatch):
             return False
 
         def get(self, url, **kwargs):
-            assert url == "https://k.kwai.com/p/CMtEC74X"
-            assert kwargs["allow_redirects"]
-            return FakeResponse()
-
-    monkeypatch.setattr(kwai_media.aiohttp, "ClientSession", lambda **_kwargs: FakeSession())
-
-    result = await kwai_media.extract_kwai_video_page("https://k.kwai.com/p/CMtEC74X")
-    assert result == {
-        "page_url": final,
-        "media_url": wanted,
-        "title": "Video de teste",
-        "author": "gabyvalence",
-    }
-
-@pytest.mark.asyncio
-async def test_retries_canonical_post_when_short_share_is_empty(monkeypatch):
-    short = "https://k.kwai.com/p/CMtEC74X"
-    canonical = "https://www.kwai.com/@gabyvalence/video/5200118832330956026"
-    with_tracking = canonical + "?sharePage=photo&share_uid=1234"
-    media = "https://aws-br-cdn.kwai.net/upic/clip.mp4?tag=signed"
-    requested_urls = []
-
-    class FakeResponse:
-        status = 200
-
-        def __init__(self, url, body):
-            self.url = url
-            self.body = body
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return False
-
-        async def text(self, **_kwargs):
-            return self.body
-
-    class FakeSession:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return False
-
-        def get(self, url, **_kwargs):
             requested_urls.append(url)
-            if url == short:
-                return FakeResponse(with_tracking, "<html>Loading...</html>")
-            assert url == canonical
-            return FakeResponse(canonical, f'<meta property="og:video" content="{media}">')
+            if url == SHORT:
+                assert kwargs["allow_redirects"] is False
+                return FakeResponse(url, status=302, headers={"Location": location})
+            assert url == CANONICAL
+            return FakeResponse(CANONICAL, body)
 
     monkeypatch.setattr(
         kwai_media.aiohttp, "ClientSession", lambda **_kwargs: FakeSession()
     )
+    # No network/browser calls are permitted by these fixtures.
+    monkeypatch.setattr(kwai_media, "_fetch_kwai_chrome_page", lambda *_args: None)
+    return requested_urls
 
-    result = await kwai_media.extract_kwai_video_page(short)
-    assert result
-    assert result["media_url"] == media
-    assert requested_urls == [short, canonical]
+
+def test_rejects_og_video_from_different_post():
+    wrong_post = CANONICAL.replace("5200118832330956026", "5200118832330956027")
+    assert kwai_media._extract_verified_media_url(
+        _verified_page(post=wrong_post), CANONICAL
+    ) is None
+
+
+@pytest.mark.asyncio
+async def test_short_share_redirect_uses_target_post_metadata(monkeypatch):
+    requested = _mock_share(monkeypatch, _verified_page())
+    result = await kwai_media.extract_kwai_video_page(SHORT)
+    assert result == {
+        "page_url": CANONICAL,
+        "media_url": MEDIA,
+        "title": "Video de teste",
+        "author": "gabyvalence",
+    }
+    assert requested == [SHORT, CANONICAL]
+
+
+@pytest.mark.asyncio
+async def test_resolves_canonical_post_without_share_tracking(monkeypatch):
+    requested = _mock_share(monkeypatch, _verified_page(), location=TRACKED)
+    result = await kwai_media.extract_kwai_video_page(SHORT)
+    assert result["media_url"] == MEDIA
+    assert requested == [SHORT, CANONICAL]
 
 
 @pytest.mark.asyncio
 async def test_chrome_fallback_recovers_media_from_video_free_html(monkeypatch):
-    short = "https://k.kwai.com/p/CMtEC74X"
-    canonical = "https://www.kwai.com/@gabyvalence/video/5200118832330956026"
-    tracked_url = canonical + "?share_uid=123"
-    wanted = "https://aws-br-cdn.kwai.net/upic/chrome-video.mp4?sign=abc&exp=123"
-    requested = []
+    requested = _mock_share(monkeypatch, "<html>app shell without MP4</html>")
     chrome_urls = []
-
-    class FakeResponse:
-        status = 200
-        url = tracked_url
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return False
-
-        async def text(self, **_kwargs):
-            return "<html>app shell without MP4</html>"
-
-    class FakeSession:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return False
-
-        def get(self, url, **_kwargs):
-            requested.append(url)
-            return FakeResponse()
+    wanted = MEDIA + "&exp=123"
 
     def chrome_fetch(url):
         chrome_urls.append(url)
-        return canonical, f'<meta property="og:video" content="{wanted.replace("&", "&amp;")}">'
+        return CANONICAL, _verified_page(wanted)
 
-    monkeypatch.setattr(kwai_media.aiohttp, "ClientSession", lambda **_kwargs: FakeSession())
     monkeypatch.setattr(kwai_media, "_fetch_kwai_chrome_page", chrome_fetch)
-
-    result = await kwai_media.extract_kwai_video_page(short)
+    result = await kwai_media.extract_kwai_video_page(SHORT)
     assert result is not None
     assert result["media_url"] == wanted
-    assert result["page_url"] == canonical
+    assert result["page_url"] == CANONICAL
     assert result["author"] == "gabyvalence"
-    assert requested == [short, canonical]
-    assert chrome_urls == [canonical]
+    assert requested == [SHORT, CANONICAL]
+    assert chrome_urls == [CANONICAL]
 
 
 @pytest.mark.asyncio
 async def test_chrome_fallback_rejects_untrusted_media_and_fails_closed(monkeypatch):
-    short = "https://k.kwai.com/p/CMtEC74X"
-    canonical = "https://www.kwai.com/@gabyvalence/video/5200118832330956026"
-
-    class FakeResponse:
-        status = 200
-        url = canonical
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return False
-
-        async def text(self, **_kwargs):
-            return "Kwai app shell"
-
-    class FakeSession:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_args):
-            return False
-
-        def get(self, url, **_kwargs):
-            return FakeResponse()
-
-    monkeypatch.setattr(kwai_media.aiohttp, "ClientSession", lambda **_kwargs: FakeSession())
+    # The sender's short link resolves to an identifiable post; a loopback
+    # MP4 must still be rejected even when og:url identifies that post.
+    _mock_share(monkeypatch, "Kwai app shell", location=CANONICAL)
     monkeypatch.setattr(
         kwai_media, "_fetch_kwai_chrome_page",
-        lambda *_args: (
-            canonical,
-            '<meta property="og:video" content="http://127.0.0.1/internal.mp4">',
-        ),
+        lambda *_args: (CANONICAL, _verified_page("http://127.0.0.1/internal.mp4")),
     )
-    assert await kwai_media.extract_kwai_video_page(short) is None
+
+    assert await kwai_media.extract_kwai_video_page(CANONICAL) is None
+
+
+@pytest.mark.asyncio
+async def test_manual_share_resolver_does_not_contact_untrusted_redirect(monkeypatch):
+    requested = _mock_share(monkeypatch, "", location="https://example.com/other")
+    assert await kwai_media._kwai_resolve_share(SHORT) is None
+    assert requested == [SHORT]

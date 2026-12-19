@@ -71,7 +71,7 @@ def test_prepare_series_for_year_aggregates_fixed_month_axis(monkeypatch):
 
 
 def test_build_stats_caption_empty():
-    caption = chart.build_stats_caption("Week", StatsSnapshot())
+    caption = chart.build_stats_caption("Week", StatsSnapshot(), lang="en")
     assert "Statistics for Week" in caption
     assert "No downloads recorded" in caption
 
@@ -89,7 +89,7 @@ def test_build_stats_caption_split_includes_top_platforms():
         total_downloads=10,
     )
 
-    caption = chart.build_stats_caption("Month", snapshot, "split")
+    caption = chart.build_stats_caption("Month", snapshot, "split", "en")
 
     assert "Total downloads: <b>10</b>" in caption
     assert "<b>Top platforms</b>" in caption
@@ -121,16 +121,16 @@ async def test_fetch_stats_snapshot_refreshes_and_clears_chart_cache(monkeypatch
     monkeypatch.setattr(chart, "_schedule_stats_chart_warmup", lambda period, snapshot: None)
     expired_at = chart.time.monotonic() - chart._STATS_CACHE_TTL_SECONDS - 1
     chart._stats_snapshot_cache["Week"] = (expired_at, StatsSnapshot(total_downloads=9))
-    chart._stats_chart_cache[("Week", "total")] = (chart.time.monotonic(), b"stale")
+    chart._stats_chart_cache[("Week", "total", "pt")] = (chart.time.monotonic(), b"stale")
 
     await chart.fetch_stats_snapshot("Week")
 
-    assert ("Week", "total") not in chart._stats_chart_cache
+    assert ("Week", "total", "pt") not in chart._stats_chart_cache
     fake_db.get_download_stats.assert_awaited_once_with("Week")
 
 
 @pytest.mark.asyncio
-async def test_fetch_stats_snapshot_starts_chart_warmup(monkeypatch):
+async def test_fetch_stats_snapshot_defers_language_specific_chart_render(monkeypatch):
     snapshot = StatsSnapshot(total_downloads=4)
     fake_db = type("FakeDb", (), {"get_download_stats": AsyncMock(return_value=snapshot)})()
     warmup_calls = []
@@ -139,7 +139,8 @@ async def test_fetch_stats_snapshot_starts_chart_warmup(monkeypatch):
 
     await chart.fetch_stats_snapshot("Month")
 
-    assert warmup_calls == [("Month", snapshot)]
+    assert warmup_calls == []
+    assert chart._stats_chart_cache == {}
 
 
 def test_render_stats_chart_returns_png_bytes_without_filesystem_writes(tmp_path, monkeypatch):
@@ -181,10 +182,20 @@ async def test_render_stats_offloads_chart_generation_to_thread(monkeypatch):
     monkeypatch.setattr(chart, "fetch_stats_snapshot", fake_fetch)
     monkeypatch.setattr(chart.asyncio, "to_thread", fake_to_thread)
     monkeypatch.setattr(chart, "render_stats_chart", fake_render)
-    monkeypatch.setattr(chart, "build_stats_caption", lambda period, current_snapshot, mode: f"{period}:{mode}:{current_snapshot.total_downloads}")
+    monkeypatch.setattr(chart, "build_stats_caption", lambda period, current_snapshot, mode, lang: f"{period}:{mode}:{current_snapshot.total_downloads}:{lang}")
 
-    chart_bytes, caption = await chart._render_stats("Week", "split")
+    chart_bytes, caption = await chart._render_stats("Week", "split", "en")
 
     assert chart_bytes == b"chart"
-    assert caption == "Week:split:8"
-    fake_to_thread.assert_awaited_once_with(fake_render, snapshot, "Week", "split")
+    assert caption == "Week:split:8:en"
+    fake_to_thread.assert_awaited_once_with(fake_render, snapshot, "Week", "split", "en")
+
+def test_stats_chart_cache_separates_languages(monkeypatch):
+    monkeypatch.setattr(chart.datetime, "datetime", FixedDateTime)
+    chart.plt.switch_backend("Agg")
+    snapshot = StatsSnapshot(totals_by_date={"2025-01-01": 3}, total_downloads=3)
+    pt = chart.render_stats_chart(snapshot, "Week", "total", "pt")
+    en = chart.render_stats_chart(snapshot, "Week", "total", "en")
+    assert pt != en
+    assert chart.render_stats_chart(snapshot, "Week", "total", "pt") == pt
+    assert chart.render_stats_chart(snapshot, "Week", "total", "en") == en

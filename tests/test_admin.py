@@ -7,6 +7,11 @@ import pytest
 from handlers import admin
 
 
+@pytest.fixture(autouse=True)
+def admin_locale(monkeypatch):
+    monkeypatch.setattr(admin, "_get_admin_lang", AsyncMock(return_value="en"))
+
+
 @pytest.mark.asyncio
 async def test_clear_downloads_and_notify_removes_files(tmp_path, monkeypatch):
     folder = tmp_path / "downloads"
@@ -192,9 +197,9 @@ async def test_check_active_users_uses_bounded_runner(monkeypatch):
     monkeypatch.setattr(admin, "db", fake_db)
     monkeypatch.setattr(admin, "bot", fake_bot)
     monkeypatch.setattr(admin, "_run_bounded", run_bounded)
-    monkeypatch.setattr(admin.bm, "active_users_check_started", lambda total: f"started:{total}")
-    monkeypatch.setattr(admin.bm, "active_users_check_completed", lambda total, ok, bad: f"done:{total}:{ok}:{bad}")
-    monkeypatch.setattr(admin.kb, "return_back_to_admin_keyboard", lambda: "back")
+    monkeypatch.setattr(admin.bm, "active_users_check_started", lambda total, *, lang: f"started:{total}")
+    monkeypatch.setattr(admin.bm, "active_users_check_completed", lambda total, ok, bad, *, lang: f"done:{total}:{ok}:{bad}")
+    monkeypatch.setattr(admin.kb, "return_back_to_admin_keyboard", lambda *, lang: "back")
 
     await admin.check_active_users(call)
 
@@ -230,9 +235,9 @@ async def test_send_to_all_message_uses_bounded_runner(monkeypatch):
     monkeypatch.setattr(admin, "db", fake_db)
     monkeypatch.setattr(admin, "bot", fake_bot)
     monkeypatch.setattr(admin, "_run_bounded", run_bounded)
-    monkeypatch.setattr(admin.bm, "cancel", lambda: "/cancel")
-    monkeypatch.setattr(admin.bm, "start_mailing", lambda: "start")
-    monkeypatch.setattr(admin.bm, "finish_mailing", lambda: "finish")
+    monkeypatch.setattr(admin.bm, "cancel", lambda *, lang: "/cancel")
+    monkeypatch.setattr(admin.bm, "start_mailing", lambda *, lang: "start")
+    monkeypatch.setattr(admin.bm, "finish_mailing", lambda *, lang: "finish")
 
     await admin.send_to_all_message(message, state)
 
@@ -310,6 +315,8 @@ async def test_perf_metrics_reports_queue_load_and_bottleneck(monkeypatch):
 
     monkeypatch.setattr(admin, "get_download_queue", lambda: fake_queue)
 
+    monkeypatch.setattr(admin.db, "get_file_cache_stats", lambda: {"hits": 2, "misses": 1, "hit_rate_pct": 66.7})
+
     await admin.perf_metrics(message)
 
     text = message.answer.await_args.args[0]
@@ -332,7 +339,7 @@ async def test_admin_downloads_callback_renders_cleanup_panel(monkeypatch):
     monkeypatch.setattr(admin, "OUTPUT_DIR", "downloads")
     monkeypatch.setattr(admin, "get_download_queue", lambda: fake_queue)
     monkeypatch.setattr(admin, "_build_directory_snapshot", lambda *_args, **_kwargs: admin._DirectorySnapshot(True, 4, 1, 2048, 60.0, 5.0))
-    monkeypatch.setattr(admin.kb, "downloads_admin_keyboard", lambda can_cleanup=True: fake_keyboard)
+    monkeypatch.setattr(admin.kb, "downloads_admin_keyboard", lambda can_cleanup=True, *, lang: fake_keyboard)
 
     await admin.admin_downloads(call)
 
@@ -354,7 +361,7 @@ async def test_admin_ops_callback_renders_combined_panel(monkeypatch):
 
     monkeypatch.setattr(admin, "ADMINS_UID", [1])
     monkeypatch.setattr(admin, "_render_ops_text", render_ops)
-    monkeypatch.setattr(admin.kb, "admin_detail_keyboard", lambda refresh_callback: fake_keyboard)
+    monkeypatch.setattr(admin.kb, "admin_detail_keyboard", lambda refresh_callback, *, lang: fake_keyboard)
 
     await admin.admin_ops(call)
 
@@ -401,7 +408,7 @@ async def test_admin_runtime_storage_callback_renders_combined_panel(monkeypatch
     monkeypatch.setattr(
         admin.kb,
         "downloads_admin_keyboard",
-        lambda can_cleanup=True, refresh_callback="admin_downloads": fake_keyboard,
+        lambda can_cleanup=True, refresh_callback="admin_downloads", *, lang: fake_keyboard,
     )
 
     await admin.admin_runtime_storage(call)
@@ -491,7 +498,7 @@ async def test_admin_command_renders_button_panel(monkeypatch):
     )
     monkeypatch.setattr(admin, "get_download_queue", lambda: SimpleNamespace(load_snapshot=lambda: SimpleNamespace(queued_jobs=1, active_jobs=2, active_workers=4)))
     monkeypatch.setattr(admin, "get_runtime_snapshot", lambda: SimpleNamespace(total_downloads=12, total_bytes=4096))
-    monkeypatch.setattr(admin.kb, "admin_keyboard", lambda: fake_keyboard)
+    monkeypatch.setattr(admin.kb, "admin_keyboard", lambda *, lang: fake_keyboard)
 
     await admin.admin(message)
 

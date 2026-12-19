@@ -5,6 +5,7 @@ import pytest
 from aiogram import types
 
 from handlers import commands, user
+from messages import help_menu
 from messages.help_menu import HELP_SECTIONS, help_text
 
 
@@ -13,8 +14,8 @@ def test_start_keyboard_keeps_existing_actions_and_opens_help():
     rows = keyboard.inline_keyboard
     assert rows[0][0].callback_data == "help_menu:help"
     assert rows[1][0].switch_inline_query_current_chat == ""
-    assert rows[1][1].callback_data == "back_to_settings"
-    assert all(button.url for button in rows[2])
+    assert rows[2][0].callback_data == "back_to_settings"
+    assert all(button.url for button in rows[3])
 
 
 def test_help_keyboard_lists_sections_and_links_back():
@@ -26,10 +27,11 @@ def test_help_keyboard_lists_sections_and_links_back():
     assert buttons[-1].text == "⬅️ Volver"
 
 
-def test_audible_help_uses_line_break_and_only_appears_when_available():
+def test_audible_help_uses_line_break_and_only_appears_when_available(monkeypatch):
+    monkeypatch.setattr(help_menu, "_registered", lambda _: False)
     assert "/audible" not in help_text("audio", "pt", None, 6)
     text = help_text("audio", "pt", None, 6, audible=True)
-    assert "\n• <b>Audible</b>" in text
+    assert "<b>🎧 Audible</b>\n" in text
     assert "/audible_logout" in text
     assert r"\n" not in text
 

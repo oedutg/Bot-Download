@@ -273,7 +273,7 @@ async def test_process_tiktok_video_reuses_inflight_download_across_business_cha
         AsyncMock(side_effect=fake_download_video),
     )
     monkeypatch.setattr(
-        delivery, "build_video_send_kwargs", AsyncMock(return_value={})
+        delivery, "build_video_send_kwargs", AsyncMock(return_value=({}, None))
     )
     monkeypatch.setattr(tiktok, "send_chat_action_if_needed", AsyncMock())
     monkeypatch.setattr(tiktok, "safe_delete_message", AsyncMock())
@@ -327,7 +327,8 @@ async def test_process_tiktok_photos_replies_only_on_first_sent_message(monkeypa
         answer=AsyncMock(return_value=status_message),
         answer_media_group=AsyncMock(
             return_value=[
-                SimpleNamespace(photo=[SimpleNamespace(file_id="sent-photo-id")])
+                SimpleNamespace(photo=[SimpleNamespace(file_id="sent-photo-id")]),
+                SimpleNamespace(photo=[SimpleNamespace(file_id="sent-last-photo-id")])
             ]
         ),
         answer_photo=AsyncMock(
@@ -373,10 +374,11 @@ async def test_process_tiktok_photos_replies_only_on_first_sent_message(monkeypa
     )
 
     assert "reply_to_message_id" not in message.answer_media_group.await_args.kwargs
-    assert (
-        message.answer_photo.await_args.kwargs["photo"]
-        == "https://cdn.example.com/2.jpg"
-    )
+    group = message.answer_media_group.await_args.kwargs["media"]
+    assert [item.media for item in group] == [
+        "https://cdn.example.com/1.jpg", "https://cdn.example.com/2.jpg"]
+    assert group[0].caption and not group[1].caption
+    message.answer_photo.assert_not_awaited()
     assert message.reply_photo.await_count == 0
     assert tiktok.db.add_file.await_count == 2
 
@@ -477,7 +479,7 @@ async def test_inline_tiktok_query_returns_send_button(monkeypatch):
     assert len(results) == 1
     result = results[0]
     assert result.title == "TikTok Video"
-    assert result.reply_markup.inline_keyboard[0][0].text == "Enviar vídeo inline"
+    assert result.reply_markup.inline_keyboard[0][0].text == "Send video inline"
     assert (
         result.reply_markup.inline_keyboard[0][0].callback_data
         == f"inline:tiktok:{result.id.removeprefix('tiktok_inline:')}"
@@ -596,7 +598,7 @@ async def test_inline_tiktok_query_returns_send_button_for_single_photo(monkeypa
     assert len(results) == 1
     result = results[0]
     assert result.title == "TikTok Photo"
-    assert result.reply_markup.inline_keyboard[0][0].text == "Enviar foto inline"
+    assert result.reply_markup.inline_keyboard[0][0].text == "Send photo inline"
     assert result.thumbnail_url == "https://example.com/photo.jpg"
     token = result.id.removeprefix("tiktok_inline:")
     request = get_inline_video_request(token)
@@ -797,7 +799,7 @@ async def test_chosen_inline_tiktok_result_edits_inline_message(monkeypatch):
     assert tiktok.safe_edit_inline_text.await_count == 1
     assert (
         tiktok.safe_edit_inline_text.await_args_list[0].args[2]
-        == tiktok.bm.uploading_status()
+        == tiktok.bm.uploading_status(platform="TikTok")
     )
     media = tiktok.safe_edit_inline_media.await_args.args[2]
     assert media.media == "cached-file-id"
@@ -880,7 +882,8 @@ def _make_inline_send_call(data: str, inline_message_id):
 
 
 @pytest.mark.asyncio
-async def test_send_inline_tiktok_video_callback_requires_inline_message_id():
+async def test_send_inline_tiktok_video_callback_requires_inline_message_id(monkeypatch):
+    monkeypatch.setattr(tiktok.db, "get_language", AsyncMock(return_value="en"))
     call = _make_inline_send_call("inline:tiktok:some-token", None)
 
     await tiktok.send_inline_tiktok_video_callback(call)
@@ -891,7 +894,8 @@ async def test_send_inline_tiktok_video_callback_requires_inline_message_id():
 
 
 @pytest.mark.asyncio
-async def test_send_inline_tiktok_video_callback_reports_already_processing():
+async def test_send_inline_tiktok_video_callback_reports_already_processing(monkeypatch):
+    monkeypatch.setattr(tiktok.db, "get_language", AsyncMock(return_value="en"))
     settings = {
         "captions": "on",
         "delete_message": "off",
@@ -918,7 +922,8 @@ async def test_send_inline_tiktok_video_callback_reports_already_processing():
 
 
 @pytest.mark.asyncio
-async def test_run_inline_send_callback_alerts_on_unknown_value_error():
+async def test_run_inline_send_callback_alerts_on_unknown_value_error(monkeypatch):
+    monkeypatch.setattr(tiktok.db, "get_language", AsyncMock(return_value="en"))
     from handlers.inline_utils import run_inline_send_callback
 
     sender = AsyncMock(side_effect=ValueError("boom"))
@@ -935,7 +940,8 @@ async def test_run_inline_send_callback_alerts_on_unknown_value_error():
 
 
 @pytest.mark.asyncio
-async def test_run_inline_send_callback_alerts_on_permission_error():
+async def test_run_inline_send_callback_alerts_on_permission_error(monkeypatch):
+    monkeypatch.setattr(tiktok.db, "get_language", AsyncMock(return_value="en"))
     from handlers.inline_utils import run_inline_send_callback
 
     sender = AsyncMock(side_effect=PermissionError("token_owner_mismatch"))

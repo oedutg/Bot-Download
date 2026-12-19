@@ -7,7 +7,7 @@ PROXY = "socks5h://127.0.0.1:40000"
 COOKIES_PATH = "/root/Bot-Download/cookies.txt"
 USER_AGENT = "Mozilla/5.0 (Android 16; Mobile; rv:159.0) Gecko/159.0 Firefox/159.0"
 
-def test_ytdlp(url):
+def probe_ytdlp(url):
     print("\n--- Testando 1: yt-dlp ---")
     ydl_opts = {
         'proxy': PROXY,
@@ -27,7 +27,7 @@ def test_ytdlp(url):
         print(f"[yt-dlp ERRO] {e}")
     return None
 
-def test_gallery_dl(url):
+def probe_gallery_dl(url):
     print("\n--- Testando 2: gallery-dl ---")
     cmd = [
         "/root/Bot-Download/venv/bin/gallery-dl",
@@ -49,7 +49,7 @@ def test_gallery_dl(url):
         print(f"[gallery-dl EXCEÇÃO] {e}")
     return None
 
-def test_curl_regex(url):
+def probe_curl_regex(url):
     print("\n--- Testando 3: curl + regex ---")
     cmd = [
         "curl", "-s", "-L",
@@ -78,12 +78,12 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         print("Uso: python test_extract.py <URL>")
         sys.exit(1)
-    
+
     target_url = sys.argv[1]
     print(f"Alvo: {target_url}")
-    
-    res = test_ytdlp(target_url) or test_gallery_dl(target_url) or test_curl_regex(target_url)
-    
+
+    res = probe_ytdlp(target_url) or probe_gallery_dl(target_url) or probe_curl_regex(target_url)
+
     if res:
         print("\n=> RESULTADO FINAL: Mídia capturada com sucesso!")
     else:

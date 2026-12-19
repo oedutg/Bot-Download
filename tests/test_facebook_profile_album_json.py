@@ -1,6 +1,7 @@
 """Regression cases for real Facebook photo/album gallery-dl JSON messages."""
 import json
 from types import SimpleNamespace
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
@@ -168,44 +169,59 @@ async def test_gallery_first_single_photo_never_uses_unrelated_post_text(
 
 @pytest.mark.asyncio
 async def test_album_preflight_passes_only_unique_media_ids(monkeypatch):
-    data = album_messages()
-    proc = SimpleNamespace(
-        returncode=0,
-        communicate=AsyncMock(return_value=(json.dumps(data).encode(), b"")),
-    )
-    spawn = AsyncMock(return_value=proc)
+    story = {"post_id": POST_ID, "message": {"text": TEXT},
+             "attachments": [{"media": {"__typename": "Photo", "id": photo_id}}
+                             for photo_id in (*IDS, IDS[0])]}
+    proc = SimpleNamespace(returncode=0, communicate=AsyncMock(return_value=(b"", b"")))
+
+    async def spawn_page(*args, cwd, **kwargs):
+        Path(cwd, "01_post.txt").write_text(
+            '<script type="application/json">' + json.dumps(story) + '</script>',
+            encoding="utf-8",
+        )
+        return proc
+
+    spawn = AsyncMock(side_effect=spawn_page)
     monkeypatch.setattr(facebook_media.asyncio, "create_subprocess_exec", spawn)
-    # No real subprocess or Firefox session in this test.
     record = await facebook_media._facebook_profile_post_metadata(URL, "/firefox/test")
-    assert record == {"ids": IDS, "description": TEXT}
+    assert record == {"ids": IDS, "description": TEXT, "source_post_id": POST_ID}
     assert "--cookies-from-browser" in spawn.await_args.args
+    assert not Path(spawn.await_args.kwargs["cwd"]).exists()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("second_caption, expected", [
+@pytest.mark.parametrize("photo_caption, post_caption", [
     (TEXT, TEXT),
-    ("Konstantin Rokossovsky", ""),
+    ("Konstantin Rokossovsky", TEXT),
     ("Photos from an unrelated post", ""),
 ])
 async def test_verified_album_does_not_forward_conflicting_captions(
-    monkeypatch, second_caption, expected,
+    monkeypatch, tmp_path, photo_caption, post_caption,
 ):
+    monkeypatch.delenv("FACEBOOK_ALBUM_BROWSER", raising=False)
     monkeypatch.setattr(
         facebook_media, "_facebook_profile_post_metadata",
-        AsyncMock(return_value={"ids": IDS, "description": TEXT}),
+        AsyncMock(return_value={"ids": IDS, "description": post_caption, "source_post_id": POST_ID}),
     )
-    result = SimpleNamespace(
-        description=second_caption,
-        media_list=[SimpleNamespace(type="photo") for _ in IDS],
-    )
-    gallery = AsyncMock(return_value=result)
+
+    async def gallery_download(url, output_dir, post_id, **kwargs):
+        photo_id = url.split("fbid=")[1].split("&")[0]
+        path = Path(output_dir) / f"{photo_id}.jpg"
+        path.write_bytes(b"fake photo")
+        Path(str(path) + ".json").write_text(json.dumps({"id": photo_id}))
+        return SimpleNamespace(description=photo_caption,
+                               media_list=[SimpleNamespace(type="photo", url=str(path))])
+
+    gallery = AsyncMock(side_effect=gallery_download)
     final = await facebook_media._download_facebook_profile_post_photos(
-        URL, "/tmp", "test",
+        URL, str(tmp_path), "test",
         browser_profile="/firefox/test", gallery_downloader=gallery,
     )
-    assert final is result
-    assert final.description == expected
-    assert gallery.await_args.kwargs["facebook_expected_photo_ids"] == IDS
+    assert final is not None
+    assert final.description == post_caption
+    assert tuple(Path(item.url).stem for item in final.media_list) == IDS
+    assert [item.index for item in final.media_list] == list(range(len(IDS)))
+    assert gallery.await_count == len(IDS)
 
 
 def test_verified_album_sidecars_must_match_post_identity_and_photo_ids(tmp_path):

@@ -13,7 +13,7 @@ async def extrair_audio_amostra(video_path: str, start_sec: int = 0, duracao: in
     Extrai trecho de áudio em formato WAV PCM 44.1kHz (ideal para a assinatura acústica do Shazam).
     """
     audio_temp = os.path.join(OUTPUT_DIR, f"shazam_sample_{uuid.uuid4().hex[:8]}.wav")
-    
+
     cmd = [
         "ffmpeg",
         "-y",

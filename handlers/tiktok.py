@@ -1,7 +1,11 @@
+from i18n import bind_locale as _bind_locale
+from i18n import t as _t
 import asyncio
 import datetime
 import os
 import re
+import tempfile
+from pathlib import Path
 import time
 from typing import Optional
 from urllib.parse import urlparse
@@ -25,6 +29,7 @@ from services.media.delivery import (
     send_audio_with_thumbnail,
     send_cached_media_entries,
 )
+from services.media.photo_sound import fetch_tiktok_photo_asset, render_photo_sound
 from services.media.orchestration import run_single_media_flow
 from handlers.user import update_info
 from handlers.utils import (
@@ -104,7 +109,7 @@ def _create_throttled_progress_updater(label: str, edit_fn, min_interval: float 
 
         current_mb = current / (1024 * 1024)
         total_mb = total / (1024 * 1024)
-        text = f"⏳ <b>{label}:</b> {percent}% ({current_mb:.1f}MB / {total_mb:.1f}MB)"
+        text = bm.media_transfer_status("TikTok") + f" {percent}% ({current_mb:.1f}MB / {total_mb:.1f}MB)"
 
         if text == last_rendered_text:
             return
@@ -120,7 +125,7 @@ def _create_throttled_progress_updater(label: str, edit_fn, min_interval: float 
             except Exception:
                 pass
 
-    return _progress_callback
+    return _bind_locale(_progress_callback)
 
 
 class TikTokService(tiktok_platform.TikTokMediaService):
@@ -225,7 +230,7 @@ async def process_tiktok(message: types.Message, direct_url: Optional[str] = Non
 
         parsed_url = urlparse(url)
         if "/live" in (parsed_url.path or "").lower():
-            await message.answer(bm.tiktok_live_not_supported(lang=user_lang), allow_sending_without_reply=True)
+            await message.reply(bm.tiktok_live_not_supported(lang=user_lang), allow_sending_without_reply=True)
             return
 
         retry_notice_sent = {"value": False}
@@ -237,7 +242,7 @@ async def process_tiktok(message: types.Message, direct_url: Optional[str] = Non
                 and not retry_notice_sent["value"]
             ):
                 retry_notice_sent["value"] = True
-                await message.answer(
+                await message.reply(
                     bm.retrying_again_status(failed_attempt + 1, total_attempts, lang=user_lang),
                     allow_sending_without_reply=True,
                 )
@@ -269,7 +274,7 @@ async def process_tiktok(message: types.Message, direct_url: Optional[str] = Non
             summarize_text_for_log(get_message_text(message)),
             e,
         )
-        await handle_download_error(message)
+        await handle_download_error(message, error=e)
     finally:
         if request_lease is not None:
             request_lease.finish()
@@ -309,7 +314,7 @@ async def process_tiktok_video(
     show_service_status = business_id is None
     status_message: Optional[types.Message] = None
     if show_service_status:
-        status_message = await message.answer(bm.downloading_video_status(lang=user_lang))
+        status_message = await message.answer(bm.downloading_video_status(lang=user_lang, platform='TikTok'))
 
     as_document = user_settings.get("as_document") == "on"
     variant_prefix = "doc" if as_document else "video"
@@ -331,7 +336,7 @@ async def process_tiktok_video(
         await safe_edit_text(status_message, text)
 
     # Throttling estrito de 4.0s para evitar FloodWait no Telegram
-    on_progress = _create_throttled_progress_updater("TikTok video", _edit_status, min_interval=4.0)
+    on_progress = _create_throttled_progress_updater(_t('handlers.tiktok.process_tiktok_video.75f3549c', user_lang), _edit_status, min_interval=4.0)
     on_retry_download = make_retry_status_notifier(
         _edit_status,
         enabled=show_service_status,
@@ -377,7 +382,7 @@ async def process_tiktok_video(
         caption=bm.captions(user_settings.get("captions", "off"), info.description, bot_url),
         reply_markup_fn=_reply_markup,
         as_document=as_document,
-        cached_log_label="TikTok video",
+        cached_log_label=_t('handlers.tiktok.process_tiktok_video.75f3549c', user_lang),
         cached_log_url=db_video_url,
     )
 
@@ -417,7 +422,7 @@ async def process_tiktok_video(
         cache_key=media_cache_key,
         cache_file_type=cache_file_type,
         db_service=db,
-        upload_status_text=bm.uploading_status(lang=user_lang),
+        upload_status_text=bm.uploading_status(lang=user_lang, platform='TikTok'),
         upload_action="upload_video",
         update_status=_edit_status,
         send_chat_action=lambda action: send_chat_action_if_needed(
@@ -476,7 +481,7 @@ async def process_tiktok_photos(
     )
     status_message: Optional[types.Message] = None
     if business_id is None:
-        status_message = await message.answer(bm.uploading_status(lang=user_lang))
+        status_message = await message.answer(bm.uploading_status(lang=user_lang, platform='TikTok'))
 
     try:
         await send_chat_action_if_needed(
@@ -484,6 +489,15 @@ async def process_tiktok_photos(
         )
 
         as_document = user_settings.get("as_document") == "on" if isinstance(user_settings, dict) else False
+        if len(images) == 1 and info and info.music_play_url:
+            delivered = await _send_tiktok_photo_with_sound(
+                message, images[0], info, video_url, bot_url, user_settings,
+                audio_callback_data, user_lang, as_document,
+            )
+            if delivered:
+                await maybe_delete_user_message(message, user_settings.get("delete_message", "off"))
+                return True
+
         if as_document and len(images) > 1:
             from utils.zip_utils import create_photos_zip
 
@@ -512,7 +526,7 @@ async def process_tiktok_photos(
                 zip_name = f"tiktok_photos_{info.id if info else datetime.datetime.now().strftime('%Y%m%d%H%M%S')}.zip"
                 zip_path = os.path.join(OUTPUT_DIR, zip_name)
                 create_photos_zip(photo_paths, zip_path)
-                await message.answer_document(
+                await message.reply_document(
                     document=FSInputFile(zip_path),
                     allow_sending_without_reply=True,
                     caption=bm.captions(
@@ -598,6 +612,46 @@ async def process_tiktok_photos(
         await safe_delete_message(status_message)
 
 
+async def _send_tiktok_photo_with_sound(
+    message, photo_url, info, source_url, bot_url, settings,
+    audio_callback_data, lang, as_document,
+) -> bool:
+    """Return False before sending if the post's own audio cannot be rendered."""
+    with tempfile.TemporaryDirectory(prefix="tiktok-photo-sound-") as directory:
+        folder = Path(directory)
+        photo, sound, video = folder / "still.jpg", folder / "sound", folder / "TikTok.mp4"
+        async with aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=12),
+            headers={"Referer": "https://www.tiktok.com/"},
+            cookie_jar=aiohttp.DummyCookieJar(),
+        ) as session:
+            if not await fetch_tiktok_photo_asset(session, photo_url, photo, 12 * 1024**2):
+                return False
+            if not await fetch_tiktok_photo_asset(session, info.music_play_url, sound, 16 * 1024**2):
+                return False
+        result = await render_photo_sound(photo, sound, video, max_bytes=MAX_FILE_SIZE)
+        if result is None:
+            return False
+        common = {
+            "caption": bm.captions(settings.get("captions", "on"), info.description, bot_url),
+            "parse_mode": "HTML",
+            "allow_sending_without_reply": True,
+            "reply_markup": kb.return_video_info_keyboard(
+                info.views, info.likes, info.comments, info.shares, info.music_play_url,
+                source_url, settings, audio_callback_data=audio_callback_data, lang=lang,
+                has_video=True, platform="tiktok",
+            ),
+        }
+        if as_document:
+            await message.answer_document(document=FSInputFile(video), **common)
+        else:
+            await message.answer_video(
+                video=FSInputFile(video), width=result.width, height=result.height,
+                duration=result.duration, supports_streaming=True, **common,
+            )
+        return True
+
+
 async def process_tiktok_profile(
     message: types.Message,
     full_url: str,
@@ -619,14 +673,14 @@ async def process_tiktok_profile(
     user = await tiktok_service.fetch_user_info(username)
     if not user:
         logging.error("TikTok profile lookup failed: target=%s", username)
-        await message.answer(bm.something_went_wrong(lang=user_lang), allow_sending_without_reply=True)
+        await message.reply(bm.something_went_wrong(lang=user_lang), allow_sending_without_reply=True)
         return
     display = user.nickname.strip() or username
     pic = user.profile_pic.replace("q:100:100", "q:750:750")
     profile_cache_key = build_media_cache_key(pic, variant="profile")
     try:
         cached_file_id = await db.get_file_id(profile_cache_key)
-        sent_message = await message.answer_photo(
+        sent_message = await message.reply_photo(
             photo=cached_file_id or pic,
             allow_sending_without_reply=True,
             caption=bm.captions(user_captions, user.description, bot_url),
@@ -644,7 +698,7 @@ async def process_tiktok_profile(
         )
         fallback_cache_key = build_media_cache_key(logo, variant="profile")
         cached_logo_id = await db.get_file_id(fallback_cache_key)
-        sent_message = await message.answer_photo(
+        sent_message = await message.reply_photo(
             photo=cached_logo_id or logo,
             allow_sending_without_reply=True,
             caption=bm.captions(user_captions, user.description, bot_url),
@@ -677,13 +731,11 @@ async def download_tiktok_doc_callback(call: types.CallbackQuery):
     file_id = await db.get_file_id(cache_key)
     if file_id:
         try:
-            await call.message.answer_document(
+            await call.message.reply_document(
                 document=file_id,
                 allow_sending_without_reply=True,
                 caption=(
-                    "📄 Arquivo de vídeo original"
-                    if not str(user_lang).lower().startswith("en")
-                    else "📄 Original video file"
+                    _t('handlers.tiktok.download_tiktok_doc_callback.f7593e4c', None)
                 ),
                 disable_content_type_detection=True,
             )
@@ -714,7 +766,7 @@ async def download_tiktok_doc_callback(call: types.CallbackQuery):
     except Exception as exc:
         logging.error("Falha ao processar doc:tiktok callback: video_id=%s error=%s", video_id, exc)
         user_lang = await db.get_language(call.from_user.id)
-        await call.message.answer(bm.something_went_wrong(lang=user_lang), allow_sending_without_reply=True)
+        await call.message.reply(bm.something_went_wrong(lang=user_lang), allow_sending_without_reply=True)
 
 
 @router.callback_query(F.data.startswith("audio:tiktok:"))
@@ -732,7 +784,7 @@ async def download_tiktok_audio_callback(call: types.CallbackQuery):
     show_service_status = business_id is None
     status_message: Optional[types.Message] = None
     if show_service_status:
-        status_message = await call.message.answer(bm.downloading_audio_status(lang=user_lang))
+        status_message = await call.message.answer(bm.downloading_audio_status(lang=user_lang, platform='TikTok'))
     parts = call.data.split(":", 3)
     if len(parts) != 4:
         await handle_download_error(call.message, lang=user_lang)
@@ -754,7 +806,7 @@ async def download_tiktok_audio_callback(call: types.CallbackQuery):
         audio_duration = None
         db_file_id = await db.get_file_id(cache_key)
         if db_file_id:
-            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang))
+            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang, platform='TikTok'))
             await send_chat_action_if_needed(
                 bot,
                 call.message.chat.id,
@@ -762,7 +814,7 @@ async def download_tiktok_audio_callback(call: types.CallbackQuery):
                 business_id,
             )
             return await send_audio_with_thumbnail(
-                call.message.answer_audio,
+                call.message.reply_audio,
                 audio=db_file_id,
                 caption=bm.captions(None, None, bot_url),
                 bot_avatar=bot_avatar,
@@ -790,7 +842,7 @@ async def download_tiktok_audio_callback(call: types.CallbackQuery):
         async def _edit_status(text: str) -> None:
             await safe_edit_text(status_message, text)
 
-        on_progress = _create_throttled_progress_updater("TikTok audio", _edit_status, min_interval=4.0)
+        on_progress = _create_throttled_progress_updater(_t('handlers.tiktok.download_tiktok_audio_callback.6bfbd1c3', None), _edit_status, min_interval=4.0)
         on_retry_download = make_retry_status_notifier(
             _edit_status,
             enabled=show_service_status,
@@ -811,7 +863,7 @@ async def download_tiktok_audio_callback(call: types.CallbackQuery):
             await handle_download_error(call.message, lang=user_lang)
             return
         if metrics.size >= MAX_FILE_SIZE:
-            await call.message.answer(bm.audio_too_large(lang=user_lang), allow_sending_without_reply=True)
+            await call.message.reply(bm.audio_too_large(lang=user_lang), allow_sending_without_reply=True)
             await remove_file(metrics.path)
             return
 
@@ -821,14 +873,12 @@ async def download_tiktok_audio_callback(call: types.CallbackQuery):
             "upload_audio",
             business_id,
         )
-        await safe_edit_text(status_message, bm.uploading_status(lang=user_lang))
+        await safe_edit_text(status_message, bm.uploading_status(lang=user_lang, platform='TikTok'))
         sent_message = await send_audio_with_thumbnail(
-            call.message.answer_audio,
+            call.message.reply_audio,
             audio=FSInputFile(metrics.path),
             title=info.description or (
-                "Áudio do TikTok"
-                if not str(user_lang).lower().startswith("en")
-                else "TikTok Audio"
+                _t('handlers.tiktok.download_tiktok_audio_callback.986611e3', None)
             ),
             caption=bm.captions(None, None, bot_url),
             audio_path=metrics.path,

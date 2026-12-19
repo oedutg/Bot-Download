@@ -183,8 +183,9 @@ async def test_settings_menu_group(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_stats_command_sends_photo(monkeypatch):
+    monkeypatch.setattr(user.db, "get_language", AsyncMock(return_value="pt"))
     monkeypatch.setattr(user, "_render_stats", AsyncMock(return_value=(b"chart", "<b>Caption</b>")))
-    monkeypatch.setattr(user.kb, "stats_keyboard", lambda period, mode: ("keyboard", period, mode))
+    monkeypatch.setattr(user.kb, "stats_keyboard", lambda period, mode, lang: ("keyboard", period, mode, lang))
 
     message = DummyMessage()
     await user.stats_command(message)
@@ -192,20 +193,21 @@ async def test_stats_command_sends_photo(monkeypatch):
     message.answer_photo.assert_awaited_once()
     _, kwargs = message.answer_photo.await_args
     assert kwargs["caption"] == "<b>Caption</b>"
-    assert kwargs["reply_markup"] == ("keyboard", "Week", "total")
+    assert kwargs["reply_markup"] == ("keyboard", "Week", "total", "pt")
 
 
 @pytest.mark.asyncio
 async def test_switch_stats_edits_existing_message(monkeypatch):
+    monkeypatch.setattr(chart.db, "get_language", AsyncMock(return_value="pt"))
     monkeypatch.setattr(chart, "_render_stats", AsyncMock(return_value=(b"chart", "<b>Caption</b>")))
-    monkeypatch.setattr(user.kb, "stats_keyboard", lambda period, mode: ("keyboard", period, mode))
+    monkeypatch.setattr(user.kb, "stats_keyboard", lambda period, mode, lang: ("keyboard", period, mode, lang))
 
     call = DummyCallback("stats:Month:split")
     await user.switch_stats(call)
 
     call.message.edit_media.assert_awaited_once()
     _, kwargs = call.message.edit_media.await_args
-    assert kwargs["reply_markup"] == ("keyboard", "Month", "split")
+    assert kwargs["reply_markup"] == ("keyboard", "Month", "split", "pt")
     media = kwargs["media"]
     assert media.caption == "<b>Caption</b>"
     call.answer.assert_awaited_once_with()
@@ -215,13 +217,14 @@ async def test_switch_stats_edits_existing_message(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_switch_stats_falls_back_when_edit_media_fails(monkeypatch):
+    monkeypatch.setattr(chart.db, "get_language", AsyncMock(return_value="pt"))
     class FakeTelegramError(Exception):
         pass
 
     monkeypatch.setattr(chart, "TelegramBadRequest", FakeTelegramError)
     monkeypatch.setattr(chart, "TelegramAPIError", FakeTelegramError)
     monkeypatch.setattr(chart, "_render_stats", AsyncMock(return_value=(b"chart", "<b>Caption</b>")))
-    monkeypatch.setattr(user.kb, "stats_keyboard", lambda period, mode: ("keyboard", period, mode))
+    monkeypatch.setattr(user.kb, "stats_keyboard", lambda period, mode, lang: ("keyboard", period, mode, lang))
 
     call = DummyCallback("stats:Year:total")
     call.message.edit_media.side_effect = FakeTelegramError("broken")
@@ -235,14 +238,15 @@ async def test_switch_stats_falls_back_when_edit_media_fails(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_switch_period_uses_total_mode(monkeypatch):
+    monkeypatch.setattr(chart.db, "get_language", AsyncMock(return_value="pt"))
     monkeypatch.setattr(chart, "_render_stats", AsyncMock(return_value=(b"chart", "<b>Caption</b>")))
-    monkeypatch.setattr(user.kb, "stats_keyboard", lambda period, mode: ("keyboard", period, mode))
+    monkeypatch.setattr(user.kb, "stats_keyboard", lambda period, mode, lang: ("keyboard", period, mode, lang))
 
     call = DummyCallback("date_Month")
     await user.switch_period(call)
 
     _, kwargs = call.message.edit_media.await_args
-    assert kwargs["reply_markup"] == ("keyboard", "Month", "total")
+    assert kwargs["reply_markup"] == ("keyboard", "Month", "total", "pt")
 
 
 @pytest.mark.asyncio
@@ -282,7 +286,7 @@ async def test_change_setting_group_non_admin_is_denied(monkeypatch):
 
     await user.change_setting(call)
 
-    call.answer.assert_awaited_once_with(user.bm.settings_admin_only(), show_alert=True)
+    call.answer.assert_awaited_once_with(user.bm.settings_admin_only(lang="pt"), show_alert=True)
     fake_db.set_user_setting.assert_not_awaited()
     call.message.edit_reply_markup.assert_not_awaited()
 

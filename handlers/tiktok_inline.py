@@ -1,4 +1,4 @@
-import asyncio
+from i18n import t as _t
 import datetime
 import re
 from typing import Optional
@@ -17,19 +17,17 @@ from handlers.utils import (
     safe_edit_inline_media,
     safe_edit_inline_text,
 )
-from services.logger import logger as logging, summarize_text_for_log, summarize_url_for_log
+from services.logger import logger as logging, summarize_text_for_log
 from services.inline.album_links import create_inline_album_request
 from services.inline.send_flow import (
     InlineFlowState,
     StatusEditor,
-    deliver_inline_photo,
     deliver_inline_video,
     ensure_album_preview_file_id,
     run_inline_send_flow,
 )
 from services.inline.service_icons import get_inline_service_icon
 from services.inline.video_requests import (
-    complete_inline_video_request,
     create_inline_video_request,
     reset_inline_video_request,
 )
@@ -170,7 +168,7 @@ async def handle_tiktok_inline_query(
                     ),
                     preview_url=first_photo,
                     preview_file_id=preview_file_id,
-                    thumbnail_url=first_photo,
+                    thumbnail_url=(info.cover if info and info.cover else first_photo),
                     lang=user_lang,
                 )
             )
@@ -269,9 +267,9 @@ async def send_inline_tiktok_media(
             max_file_size=max_file_size,
             service_name="TikTok",
             cache_key=media_cache_key,
-            channel_caption=f"TikTok Video from {actor_name}",
+            channel_caption=_t('handlers.tiktok_inline._plan.bb84080b', None, p0=actor_name),
             download_fn=_download,
-            progress_label="TikTok video",
+            progress_label=_t('handlers.tiktok.process_tiktok_video.75f3549c', None),
             build_caption=_build_caption,
             reply_markup=reply_markup,
             edit_status=edit_status,

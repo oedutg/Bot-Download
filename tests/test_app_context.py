@@ -56,6 +56,9 @@ def test_create_app_applies_session_limit(monkeypatch):
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
+        def middleware(self, instance):
+            captured.setdefault("middlewares", []).append(instance)
+
         async def close(self):
             return None
 
@@ -81,3 +84,6 @@ def test_create_app_applies_session_limit(monkeypatch):
 
     assert captured["limit"] == 321
     assert app.session is app.bot.session
+    assert [type(mw).__name__ for mw in captured["middlewares"]] == [
+        "DeletedReplyFallbackMiddleware", "TelegramRateLimitMiddleware"
+    ]

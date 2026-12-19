@@ -107,7 +107,7 @@ async def extract_video_thumbnail(path: str) -> Optional[str]:
     """Gera um frame JPEG nitido aos 1.0s do video para exibicao de alta qualidade."""
     if not path or not Path(path).exists():
         return None
-    
+
     thumb_path = f"{path}_thumb.jpg"
     if Path(thumb_path).exists():
         return thumb_path

@@ -2,10 +2,12 @@ import asyncio
 import os
 import re
 import html
+import json
 from typing import Optional
 
 from aiogram import F, Router, types
 from aiogram.enums import ChatAction, ParseMode
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import FSInputFile, InputMediaPhoto, InputMediaVideo, URLInputFile
 
 import keyboards as kb
@@ -101,8 +103,40 @@ async def fetch_twitter_text_post(url: str) -> Optional[str]:
         return None
 
 
+def _twitter_single_cache_key(url: str, user_id: int) -> str | None:
+    match = re.search(r"/status/(\d+)", url)
+    return f"twitter:message:v1:{user_id}:{match.group(1)}" if match else None
+
+
+async def _try_cached_twitter(message, url, settings, bot_url, lang):
+    key = _twitter_single_cache_key(url, message.from_user.id)
+    if not key:
+        return False
+    raw = await db.get_file_id(key)
+    if not raw:
+        return False
+    try:
+        cached = json.loads(raw)
+        kind, file_id = cached["kind"], cached["file_id"]
+        if kind not in {"photo", "video"} or not isinstance(file_id, str) or not file_id:
+            return False
+        caption = bm.captions(settings.get("captions", "on"), cached.get("description"), bot_url)
+        keyboard = kb.return_video_info_keyboard(None, cached.get("likes"), cached.get("replies"),
+                    cached.get("retweets"), None, url, settings, lang=lang, has_video=kind == "video",
+                    platform="twitter")
+        send = message.reply_video if kind == "video" else message.reply_photo
+        kwargs = {kind: file_id, "caption": caption, "parse_mode": ParseMode.HTML,
+                  "reply_markup": keyboard, "allow_sending_without_reply": True}
+        if kind == "video":
+            kwargs["supports_streaming"] = True
+        sent = await send(**kwargs)
+        return bool(sent and getattr(sent, kind, None))
+    except (ValueError, TypeError, KeyError, AttributeError, TelegramBadRequest):
+        return False
+
+
 @router.message(
-    F.text.regexp(_TWITTER_LINK_REGEX) | (F.caption & F.caption.regexp(_TWITTER_LINK_REGEX))
+    F.text.regexp(_TWITTER_LINK_REGEX, mode="search") | (F.caption & F.caption.regexp(_TWITTER_LINK_REGEX, mode="search"))
 )
 @with_message_logging("twitter", "message")
 async def handle_twitter_message(message: types.Message, **kwargs):
@@ -121,6 +155,9 @@ async def handle_twitter_message(message: types.Message, **kwargs):
     request_lease = None
 
     status_message = None
+    from tempfile import mkdtemp
+    from shutil import rmtree
+    request_dir = None
     local_files_to_clean = []
 
     try:
@@ -128,18 +165,27 @@ async def handle_twitter_message(message: types.Message, **kwargs):
         if request_lease is None:
             return
 
+        await react_to_message(message, "👾", business_id=business_id)
+
         if business_id:
             await bot.send_chat_action(message.chat.id, ChatAction.RECORD_VIDEO, business_connection_id=business_id)
         else:
             await bot.send_chat_action(message.chat.id, ChatAction.RECORD_VIDEO)
 
         user_lang = await db.get_language(message.from_user.id)
-        status_message = await message.answer(
-            bm.downloading_video_status(lang=user_lang),
+        status_message = await message.reply(
+            bm.downloading_video_status(lang=user_lang, platform='X/Twitter'),
             allow_sending_without_reply=True,
         )
 
-        media_result = await download_twitter_media(url, output_dir=OUTPUT_DIR)
+        if await _try_cached_twitter(message, url, user_settings, bot_url, user_lang):
+            request_lease.mark_success()
+            await safe_delete_message(status_message)
+            await maybe_delete_user_message(message, user_settings.get("delete_message"))
+            return
+        os.makedirs(OUTPUT_DIR, exist_ok=True)
+        request_dir = mkdtemp(prefix='twitter-request-', dir=OUTPUT_DIR)
+        media_result = await download_twitter_media(url, output_dir=request_dir)
         if not media_result or not media_result.media_list:
             if status_message:
                 await safe_delete_message(status_message)
@@ -166,7 +212,7 @@ async def handle_twitter_message(message: types.Message, **kwargs):
                     limit=4096,
                 )
 
-                await message.answer(
+                await message.reply(
                     text_caption,
                     allow_sending_without_reply=True,
                     parse_mode=ParseMode.HTML,
@@ -185,6 +231,8 @@ async def handle_twitter_message(message: types.Message, **kwargs):
                 local_files_to_clean.append(item.url)
             if item.thumb and os.path.exists(item.thumb):
                 local_files_to_clean.append(item.thumb)
+
+        await safe_edit_text(status_message, bm.uploading_status(lang=user_lang, platform="X/Twitter"))
 
         caption = bm.captions(
             user_settings.get("captions", "on"),
@@ -209,7 +257,7 @@ async def handle_twitter_message(message: types.Message, **kwargs):
 
             if item.type == "video":
                 thumb_input = FSInputFile(item.thumb) if item.thumb and os.path.exists(item.thumb) else None
-                await message.answer_video(
+                sent = await message.reply_video(
                     video=file_input,
                     allow_sending_without_reply=True,
                     caption=caption,
@@ -222,13 +270,22 @@ async def handle_twitter_message(message: types.Message, **kwargs):
                     supports_streaming=True,
                 )
             else:
-                await message.answer_photo(
+                sent = await message.reply_photo(
                     photo=file_input,
                     allow_sending_without_reply=True,
                     caption=caption,
                     parse_mode=ParseMode.HTML,
                     reply_markup=reply_markup,
                 )
+            cache_key = _twitter_single_cache_key(url, message.from_user.id)
+            sent_media = getattr(sent, item.type, None)
+            if cache_key and sent_media:
+                file_id = sent_media.file_id if item.type == "video" else sent_media[-1].file_id
+                await db.add_file(cache_key, json.dumps({
+                    "kind": item.type, "file_id": file_id, "description": media_result.description,
+                    "likes": media_result.likes, "replies": media_result.replies,
+                    "retweets": media_result.retweets,
+                }), "twitter_manifest")
         else:
             media_group = []
             for idx, item in enumerate(media_result.media_list):
@@ -258,11 +315,11 @@ async def handle_twitter_message(message: types.Message, **kwargs):
                         )
                     )
 
-            if media_group:
-                await message.answer_media_group(
-                    media=media_group,
-                    allow_sending_without_reply=True,
-                )
+            chunks = [media_group[i:i + 10] for i in range(0, len(media_group), 10)]
+            if len(chunks) > 1 and len(chunks[-1]) == 1:
+                chunks[-1].insert(0, chunks[-2].pop())
+            for chunk in chunks:
+                await message.reply_media_group(media=chunk, allow_sending_without_reply=True)
 
         if status_message:
             await safe_delete_message(status_message)
@@ -283,10 +340,14 @@ async def handle_twitter_message(message: types.Message, **kwargs):
         if status_message:
             await safe_delete_message(status_message)
         await react_to_message(message, "👎", business_id=business_id)
-        await handle_download_error(message, business_id=business_id)
+        await handle_download_error(message, error=exc, business_id=business_id)
     finally:
-        if request_lease is not None:
-            request_lease.finish()
+        try:
+            if request_dir is not None:
+                rmtree(request_dir, ignore_errors=True)
+        finally:
+            if request_lease is not None:
+                request_lease.finish()
 
 
 @router.inline_query(F.query.regexp(_TWITTER_LINK_REGEX))

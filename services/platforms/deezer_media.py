@@ -1,5 +1,4 @@
 import asyncio
-import glob
 import os
 import shutil
 import tempfile
@@ -13,7 +12,6 @@ from services.logger import logger as logging
 
 logger = logging.bind(service="deezer")
 
-DEEZER_ARL = "b0cd1039d707c6f1ead964aba72992a4f662072cc6300433ae20ffe7591c980a96b16c998bcebeef31f2d72c4fd37a8aa12383328bfe159395188bf0011406ba157e2ef923298a788c498f85bdd79c94bb4a95096458f96d7cddc66a18911393"
 
 
 @dataclass
@@ -71,8 +69,6 @@ async def download_deezer_track(url: str, output_dir: str) -> Optional[DeezerTra
     home_dir = os.path.expanduser("~")
     deemix_cfg_dir = os.path.join(home_dir, ".config", "deemix")
     os.makedirs(deemix_cfg_dir, exist_ok=True)
-    with open(os.path.join(deemix_cfg_dir, ".arl"), "w") as f:
-        f.write(DEEZER_ARL)
 
     start_time = time.time() - 2
     task_dir = tempfile.mkdtemp(prefix="dz_dl_")

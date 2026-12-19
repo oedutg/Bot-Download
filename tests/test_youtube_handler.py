@@ -192,8 +192,8 @@ async def test_chosen_inline_youtube_result_supports_regular_video(monkeypatch, 
     await youtube.chosen_inline_youtube_result(result)
 
     assert youtube.safe_edit_inline_text.await_count == 2
-    assert youtube.safe_edit_inline_text.await_args_list[0].args[2] == youtube.bm.downloading_video_status()
-    assert youtube.safe_edit_inline_text.await_args_list[1].args[2] == youtube.bm.uploading_status()
+    assert youtube.safe_edit_inline_text.await_args_list[0].args[2] == youtube.bm.downloading_video_status(platform="YouTube")
+    assert youtube.safe_edit_inline_text.await_args_list[1].args[2] == youtube.bm.uploading_status(platform="YouTube")
     media = youtube.safe_edit_inline_media.await_args.args[2]
     assert media.media == "cached-file-id"
     request = get_inline_video_request(token)
@@ -208,7 +208,7 @@ async def test_download_music_uses_cached_audio_file_id(monkeypatch):
         business_connection_id=None,
         chat=SimpleNamespace(id=99, type="private"),
         answer=AsyncMock(return_value=SimpleNamespace(delete=AsyncMock())),
-        answer_audio=AsyncMock(),
+        reply_audio=AsyncMock(),
         reply=AsyncMock(),
     )
     yt = {
@@ -235,10 +235,10 @@ async def test_download_music_uses_cached_audio_file_id(monkeypatch):
     await youtube.download_music(message)
 
     assert youtube.download_stream.await_count == 0
-    assert message.answer_audio.await_args.kwargs["audio"] == "cached-audio-id"
-    assert "thumbnail" not in message.answer_audio.await_args.kwargs
-    assert message.answer_audio.await_args.kwargs["performer"] == "@maxloadbot"
-    assert message.answer_audio.await_args.kwargs["duration"] == 181
+    assert message.reply_audio.await_args.kwargs["audio"] == "cached-audio-id"
+    assert "thumbnail" not in message.reply_audio.await_args.kwargs
+    assert message.reply_audio.await_args.kwargs["performer"] == "@maxloadbot"
+    assert message.reply_audio.await_args.kwargs["duration"] == 181
 
 
 @pytest.mark.asyncio
@@ -248,7 +248,7 @@ async def test_download_music_handles_missing_youtube_metadata(monkeypatch):
         business_connection_id=None,
         chat=SimpleNamespace(id=99, type="private"),
         answer=AsyncMock(return_value=SimpleNamespace(delete=AsyncMock())),
-        answer_audio=AsyncMock(),
+        reply_audio=AsyncMock(),
         reply=AsyncMock(),
     )
 
@@ -263,7 +263,8 @@ async def test_download_music_handles_missing_youtube_metadata(monkeypatch):
 
     await youtube.download_music(message)
 
-    message.answer.assert_awaited_with(youtube.bm.nothing_found(), allow_sending_without_reply=True)
+    assert "YouTube: could not complete the download" in message.answer.await_args.args[0]
+    message.reply_audio.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -283,7 +284,7 @@ async def test_download_music_falls_back_to_ytdlp_without_direct_audio_stream(mo
         business_connection_id=None,
         chat=SimpleNamespace(id=99, type="private"),
         answer=AsyncMock(return_value=SimpleNamespace(delete=AsyncMock())),
-        answer_audio=AsyncMock(return_value=SimpleNamespace(audio=SimpleNamespace(file_id="telegram-audio-id"))),
+        reply_audio=AsyncMock(return_value=SimpleNamespace(audio=SimpleNamespace(file_id="telegram-audio-id"))),
         reply=AsyncMock(),
     )
     yt = {
@@ -320,11 +321,11 @@ async def test_download_music_falls_back_to_ytdlp_without_direct_audio_stream(mo
 
     youtube.download_mp3_with_ytdlp_metrics.assert_awaited_once()
     youtube.download_stream.assert_not_awaited()
-    message.answer_audio.assert_awaited_once()
-    assert message.answer_audio.await_args.kwargs["title"] == "Fallback Audio"
-    assert message.answer_audio.await_args.kwargs["performer"] == "@maxloadbot"
-    assert message.answer_audio.await_args.kwargs["audio"].filename == "Fallback Audio.mp3"
-    assert message.answer_audio.await_args.kwargs["duration"] == 204
+    message.reply_audio.assert_awaited_once()
+    assert message.reply_audio.await_args.kwargs["title"] == "Fallback Audio"
+    assert message.reply_audio.await_args.kwargs["performer"] == "@maxloadbot"
+    assert message.reply_audio.await_args.kwargs["audio"].filename == "Fallback Audio.mp3"
+    assert message.reply_audio.await_args.kwargs["duration"] == 204
     youtube.db.add_file.assert_awaited_once()
     prepared_metadata.cleanup.assert_called_once_with()
 

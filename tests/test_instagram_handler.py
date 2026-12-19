@@ -1,524 +1,193 @@
-import pytest
+import json
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
-from handlers import instagram
+import pytest
+
+from handlers import instagram, instagram_inline
+from handlers.deps import HandlerDependencies
 from services.inline.album_links import get_inline_album_request
 from services.inline.video_requests import create_inline_video_request
-from utils.download_manager import DownloadMetrics
+from services.platforms import instagram_media as service
+
+SETTINGS = {"captions": "on", "delete_message": "off", "info_buttons": "off",
+            "url_button": "off", "audio_button": "off"}
+URL = "https://www.instagram.com/p/abc123"
+
+
+def data(*items):
+    return service.InstagramVideo("abc123", "caption", "author", list(items))
+
+
+def media(kind, url, thumb=None):
+    return service.InstagramMedia(url=url, type=kind, thumb=thumb)
 
 
 def test_strip_instagram_url_strips_tracking():
-    url = "https://www.instagram.com/reel/ABC123/?utm_source=ig_web_copy_link#frag"
-    assert instagram.strip_instagram_url(url) == "https://www.instagram.com/reel/ABC123/"
+    assert instagram.strip_instagram_url(URL + "?x=1#fragment") == URL
+
+
+@pytest.fixture
+def fallback(monkeypatch):
+    monkeypatch.setenv("INSTAGRAM_SAVEINSTA_ENABLED", "0")
+    monkeypatch.setenv("INSTAGRAM_PARTH_ENABLED", "0")
+    monkeypatch.setattr(service, "PUBLIC_COBALT_INSTANCES", [])
+    monkeypatch.setattr(service, "_run_ytdlp", Mock(return_value=None))
+    monkeypatch.setattr(service, "_run_gallery_dl", Mock(return_value=None))
+    client = AsyncMock()
+    context = AsyncMock()
+    context.__aenter__.return_value = client
+    monkeypatch.setattr(service.httpx, "AsyncClient", Mock(return_value=context))
+    return client
 
 
 @pytest.mark.asyncio
-async def test_instagram_service_download_media_success(monkeypatch, tmp_path):
-    service = instagram.InstagramService(output_dir=str(tmp_path))
-
-    async def fake_download(url, filename, **_kwargs):
-        path = tmp_path / filename
-        path.write_bytes(b"data")
-        return DownloadMetrics(
-            url=url,
-            path=str(path),
-            size=path.stat().st_size,
-            elapsed=0.01,
-            used_multipart=False,
-            resumed=False,
-        )
-
-    monkeypatch.setattr(service._downloader, "download", fake_download)
-
-    metrics = await service.download_media("https://example.com/v.mp4", "ig.mp4")
-
-    assert metrics is not None
-    assert (tmp_path / "ig.mp4").exists()
+@pytest.mark.parametrize("payload,kinds", [
+    ({"status": "tunnel", "url": "https://cdn.invalid/v.mp4"}, ["video"]),
+    ({"status": "picker", "picker": [{"url": "https://cdn.invalid/a.jpg", "type": "photo"},
+     {"url": "https://cdn.invalid/b.mp4", "type": "video"}]}, ["photo", "video"]),
+])
+async def test_cobalt_downloads_tunnel_and_picker(monkeypatch, tmp_path, fallback, payload, kinds):
+    fetch = AsyncMock(return_value=payload)
+    monkeypatch.setattr(service, "fetch_cobalt_data", fetch)
+    fallback.get.return_value = SimpleNamespace(status_code=200, headers={}, content=b"test-media")
+    result = await service.fetch_instagram_media(URL, output_dir=str(tmp_path))
+    assert [item.type for item in result.media_list] == kinds
+    assert all(Path(item.url).read_bytes() == b"test-media" for item in result.media_list)
+    assert fetch.await_args.args[2]["downloadMode"] == "auto"
+    assert fetch.await_args.kwargs["source"] == "instagram"
+    service._run_ytdlp.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_instagram_service_download_media_handles_error(monkeypatch, tmp_path):
-    service = instagram.InstagramService(output_dir=str(tmp_path))
-
-    async def fake_download(*_args, **_kwargs):
-        raise instagram.DownloadError("fail")
-
-    monkeypatch.setattr(service._downloader, "download", fake_download)
-
-    assert await service.download_media("https://example.com/v.mp4", "ig.mp4") is None
+@pytest.mark.parametrize("payload", [None, {"status": "error"}, {"status": "picker", "picker": []}])
+async def test_failed_cobalt_uses_other_extractors(monkeypatch, tmp_path, fallback, payload):
+    monkeypatch.setattr(service, "fetch_cobalt_data", AsyncMock(return_value=payload))
+    assert await service.fetch_instagram_media(URL, output_dir=str(tmp_path)) is None
+    service._run_ytdlp.assert_called_once()
+    service._run_gallery_dl.assert_called_once()
 
 
 @pytest.mark.asyncio
-async def test_instagram_service_fetch_data_parses_tunnel(monkeypatch, tmp_path):
-    payload_response = {"status": "tunnel", "url": "https://cdn.example.com/video.mp4"}
-    captured = {}
-
-    async def fake_fetch_cobalt_data(base_url, api_key, payload, **kwargs):
-        captured["base_url"] = base_url
-        captured["api_key"] = api_key
-        captured["payload"] = payload
-        captured["kwargs"] = kwargs
-        return payload_response
-
-    monkeypatch.setattr(instagram, "COBALT_API_URL", "https://cobalt.test")
-    monkeypatch.setattr(instagram, "COBALT_API_KEY", "test-key")
-    monkeypatch.setattr(instagram, "fetch_cobalt_data", fake_fetch_cobalt_data)
-
-    service = instagram.InstagramService(output_dir=str(tmp_path))
-    data = await service.fetch_data("https://instagram.com/reel/xyz")
-
-    assert data is not None
-    assert len(data.media_list) == 1
-    assert data.media_list[0].url == "https://cdn.example.com/video.mp4"
-    assert data.media_list[0].type == "video"
-    assert captured["base_url"] == "https://cobalt.test"
-    assert captured["api_key"] == "test-key"
-    assert captured["payload"]["downloadMode"] == "auto"
-    assert captured["kwargs"]["source"] == "instagram"
+async def test_cobalt_download_error_does_not_create_media(monkeypatch, tmp_path, fallback):
+    fallback.get.side_effect = RuntimeError("failed download")
+    assert await service._download_cobalt_payload({"status": "tunnel", "url": "https://cdn.invalid/v.mp4"},
+                                                 "abc", str(tmp_path)) is None
+    assert list(tmp_path.iterdir()) == []
 
 
 @pytest.mark.asyncio
-async def test_instagram_service_fetch_data_parses_picker(monkeypatch, tmp_path):
-    payload = {
-        "status": "picker",
-        "picker": [
-            {"type": "photo", "url": "https://cdn.example.com/1.jpg"},
-            {"type": "video", "url": "https://cdn.example.com/2.mp4"},
-        ],
-    }
-
-    async def fake_fetch_cobalt_data(*_args, **_kwargs):
-        return payload
-
-    monkeypatch.setattr(instagram, "fetch_cobalt_data", fake_fetch_cobalt_data)
-
-    service = instagram.InstagramService(output_dir=str(tmp_path))
-    data = await service.fetch_data("https://instagram.com/p/abc")
-
-    assert data is not None
-    assert [m.type for m in data.media_list] == ["photo", "video"]
-    assert [m.url for m in data.media_list] == [
-        "https://cdn.example.com/1.jpg",
-        "https://cdn.example.com/2.mp4",
-    ]
+async def test_saveinsta_success_survives_metadata_failure(monkeypatch, tmp_path):
+    monkeypatch.setenv("INSTAGRAM_SAVEINSTA_ENABLED", "1")
+    download = Mock(return_value=[{"url": str(tmp_path / "a.jpg"), "type": "photo"}])
+    monkeypatch.setattr(service, "download_saveinsta", download)
+    monkeypatch.setattr(service, "fetch_post_metadata", Mock(side_effect=RuntimeError("unavailable")))
+    cobalt = AsyncMock()
+    monkeypatch.setattr(service, "fetch_cobalt_data", cobalt)
+    result = await service.fetch_instagram_media(URL, str(tmp_path))
+    assert result.media_list[0].type == "photo"
+    assert result.author == "instagram_user"
+    cobalt.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_instagram_service_fetch_data_audio_uses_picker_audio(monkeypatch, tmp_path):
-    payload = {
-        "status": "picker",
-        "audio": "https://cdn.example.com/audio.mp3",
-        "picker": [
-            {"type": "photo", "url": "https://cdn.example.com/1.jpg"},
-        ],
-    }
-    captured = {}
-
-    async def fake_fetch_cobalt_data(_base_url, _api_key, request_payload, **_kwargs):
-        captured["payload"] = request_payload
-        return payload
-
-    monkeypatch.setattr(instagram, "fetch_cobalt_data", fake_fetch_cobalt_data)
-
-    service = instagram.InstagramService(output_dir=str(tmp_path))
-    data = await service.fetch_data("https://instagram.com/reel/xyz", audio_only=True)
-
-    assert data is not None
-    assert len(data.media_list) == 1
-    assert data.media_list[0].type == "audio"
-    assert data.media_list[0].url == "https://cdn.example.com/audio.mp3"
-    assert captured["payload"]["downloadMode"] == "audio"
-
-
-@pytest.mark.asyncio
-async def test_instagram_service_fetch_data_returns_none_on_error_status(monkeypatch, tmp_path):
-    payload = {"status": "error", "error": {"code": "api.fetch.failed"}}
-
-    async def fake_fetch_cobalt_data(*_args, **_kwargs):
-        return payload
-
-    monkeypatch.setattr(instagram, "fetch_cobalt_data", fake_fetch_cobalt_data)
-
-    service = instagram.InstagramService(output_dir=str(tmp_path))
-    data = await service.fetch_data("https://instagram.com/reel/xyz")
-
-    assert data is None
-
-
-@pytest.mark.asyncio
-async def test_instagram_service_fetch_data_returns_none_when_cobalt_client_fails(monkeypatch, tmp_path):
-    async def fake_fetch_cobalt_data(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(instagram, "fetch_cobalt_data", fake_fetch_cobalt_data)
-
-    service = instagram.InstagramService(output_dir=str(tmp_path))
-    data = await service.fetch_data("https://instagram.com/reel/xyz")
-
-    assert data is None
-
-
-@pytest.mark.asyncio
-async def test_instagram_media_group_uses_cached_file_ids(monkeypatch):
-    status_message = SimpleNamespace(delete=AsyncMock())
-    message = SimpleNamespace(
-        from_user=SimpleNamespace(id=1),
-        chat=SimpleNamespace(id=10, type="private"),
-        message_id=20,
-        answer=AsyncMock(return_value=status_message),
-        answer_media_group=AsyncMock(return_value=[SimpleNamespace(photo=[SimpleNamespace(file_id="cached-photo-id")])]),
-        answer_video=AsyncMock(return_value=SimpleNamespace(video=SimpleNamespace(file_id="cached-video-id"))),
-        answer_photo=AsyncMock(),
-        reply_video=AsyncMock(return_value=SimpleNamespace(video=SimpleNamespace(file_id="cached-video-id"))),
-        reply_photo=AsyncMock(),
-    )
-    data = instagram.InstagramVideo(
-        id="ig-1",
-        description="caption",
-        author="author",
-        media_list=[
-            instagram.InstagramMedia(url="https://cdn.example.com/1.jpg", type="photo"),
-            instagram.InstagramMedia(url="https://cdn.example.com/2.mp4", type="video"),
-        ],
-    )
-
-    monkeypatch.setattr(instagram, "send_analytics", AsyncMock())
-    monkeypatch.setattr(instagram, "send_chat_action_if_needed", AsyncMock())
-    monkeypatch.setattr(instagram, "safe_edit_text", AsyncMock(return_value=True))
-    monkeypatch.setattr(instagram, "safe_delete_message", AsyncMock())
-    monkeypatch.setattr(instagram, "maybe_delete_user_message", AsyncMock())
-    monkeypatch.setattr(instagram.db, "get_file_id", AsyncMock(side_effect=["cached-photo-id", "cached-video-id"]))
-    monkeypatch.setattr(instagram.db, "add_file", AsyncMock())
-    monkeypatch.setattr(instagram.inst_service, "download_media", AsyncMock())
-
-    await instagram.process_instagram_media_group(
-        message,
-        data,
-        "https://instagram.com/p/abc/",
-        "https://t.me/maxloadbot",
-        {"captions": "on", "delete_message": "off", "info_buttons": "off", "url_button": "off", "audio_button": "off"},
-        None,
-    )
-
-    assert instagram.inst_service.download_media.await_count == 0
-    assert message.answer_media_group.await_count == 1
-    assert "reply_to_message_id" not in message.answer_media_group.await_args.kwargs
-    assert message.answer_video.await_args.kwargs["video"] == "cached-video-id"
-    assert message.reply_video.await_count == 0
-
-
-@pytest.mark.asyncio
-async def test_instagram_media_group_replies_only_on_first_sent_message(monkeypatch):
-    status_message = SimpleNamespace(delete=AsyncMock())
-    message = SimpleNamespace(
-        from_user=SimpleNamespace(id=1),
-        chat=SimpleNamespace(id=10, type="private"),
-        message_id=20,
-        answer=AsyncMock(return_value=status_message),
-        answer_media_group=AsyncMock(return_value=[SimpleNamespace(photo=[SimpleNamespace(file_id="sent-photo-id")])]),
-        answer_video=AsyncMock(return_value=SimpleNamespace(video=SimpleNamespace(file_id="sent-video-id"))),
-        answer_photo=AsyncMock(),
-        reply_video=AsyncMock(),
-        reply_photo=AsyncMock(),
-    )
-    data = instagram.InstagramVideo(
-        id="ig-1",
-        description="caption",
-        author="author",
-        media_list=[
-            instagram.InstagramMedia(url="https://cdn.example.com/1.jpg", type="photo"),
-            instagram.InstagramMedia(url="https://cdn.example.com/2.mp4", type="video"),
-        ],
-    )
-
-    monkeypatch.setattr(instagram, "send_analytics", AsyncMock())
-    monkeypatch.setattr(instagram, "send_chat_action_if_needed", AsyncMock())
-    monkeypatch.setattr(instagram, "safe_edit_text", AsyncMock(return_value=True))
-    monkeypatch.setattr(instagram, "safe_delete_message", AsyncMock())
-    monkeypatch.setattr(instagram, "maybe_delete_user_message", AsyncMock())
-    monkeypatch.setattr(instagram.db, "get_file_id", AsyncMock(return_value=None))
-    monkeypatch.setattr(instagram.db, "add_file", AsyncMock())
-    monkeypatch.setattr(
-        instagram.inst_service,
-        "download_media",
-        AsyncMock(side_effect=[SimpleNamespace(path="/tmp/1.jpg"), SimpleNamespace(path="/tmp/2.mp4")]),
-    )
-
-    await instagram.process_instagram_media_group(
-        message,
-        data,
-        "https://instagram.com/p/abc/",
-        "https://t.me/maxloadbot",
-        {"captions": "on", "delete_message": "off", "info_buttons": "off", "url_button": "off", "audio_button": "off"},
-        None,
-    )
-
-    assert "reply_to_message_id" not in message.answer_media_group.await_args.kwargs
-    assert "reply_to_message_id" not in message.answer_video.await_args.kwargs
-    assert message.answer_video.await_args.kwargs["video"].path == "/tmp/2.mp4"
-    assert message.reply_video.await_count == 0
-    assert message.reply_photo.await_count == 0
-
-
-@pytest.mark.asyncio
-async def test_instagram_media_group_sends_all_items_when_carousel_exceeds_ten(monkeypatch):
-    status_message = SimpleNamespace(delete=AsyncMock())
-    message = SimpleNamespace(
-        from_user=SimpleNamespace(id=1),
-        chat=SimpleNamespace(id=10, type="private"),
-        message_id=20,
-        answer=AsyncMock(return_value=status_message),
-        answer_media_group=AsyncMock(
-            side_effect=[
-                [SimpleNamespace(photo=[SimpleNamespace(file_id=f"sent-photo-{index}")]) for index in range(10)],
-                [SimpleNamespace(photo=[SimpleNamespace(file_id=f"sent-photo-{10 + index}")]) for index in range(2)],
-            ]
-        ),
-        answer_photo=AsyncMock(return_value=SimpleNamespace(photo=[SimpleNamespace(file_id="sent-photo-12")])),
-        answer_video=AsyncMock(),
-        reply_video=AsyncMock(),
-        reply_photo=AsyncMock(),
-    )
-    data = instagram.InstagramVideo(
-        id="ig-13",
-        description="caption",
-        author="author",
-        media_list=[
-            instagram.InstagramMedia(url=f"https://cdn.example.com/{index}.jpg", type="photo")
-            for index in range(13)
-        ],
-    )
-
-    monkeypatch.setattr(instagram, "send_analytics", AsyncMock())
-    monkeypatch.setattr(instagram, "send_chat_action_if_needed", AsyncMock())
-    monkeypatch.setattr(instagram, "safe_edit_text", AsyncMock(return_value=True))
-    monkeypatch.setattr(instagram, "safe_delete_message", AsyncMock())
-    monkeypatch.setattr(instagram, "maybe_delete_user_message", AsyncMock())
-    monkeypatch.setattr(instagram.db, "get_file_id", AsyncMock(return_value=None))
-    monkeypatch.setattr(instagram.db, "add_file", AsyncMock())
-    monkeypatch.setattr(
-        instagram.inst_service,
-        "download_media",
-        AsyncMock(side_effect=[SimpleNamespace(path=f"/tmp/{index}.jpg") for index in range(13)]),
-    )
-
-    result = await instagram.process_instagram_media_group(
-        message,
-        data,
-        "https://instagram.com/p/abc/",
-        "https://t.me/maxloadbot",
-        {"captions": "on", "delete_message": "off", "info_buttons": "off", "url_button": "off", "audio_button": "off"},
-        None,
-    )
-
-    assert result is True
-    assert instagram.inst_service.download_media.await_count == 13
-    assert message.answer_media_group.await_count == 2
-    assert "reply_to_message_id" not in message.answer_media_group.await_args_list[0].kwargs
-    assert "reply_to_message_id" not in message.answer_media_group.await_args_list[1].kwargs
-    assert message.answer_photo.await_args.kwargs["photo"].path == "/tmp/12.jpg"
-    assert message.reply_photo.await_count == 0
-
-
-@pytest.mark.asyncio
-async def test_inline_instagram_query_returns_album_deeplink_for_multi_video_post(monkeypatch):
-    settings = {
-        "captions": "on",
-        "delete_message": "off",
-        "info_buttons": "on",
-        "url_button": "on",
-        "audio_button": "on",
-    }
-    query = SimpleNamespace(
-        from_user=SimpleNamespace(id=42),
-        chat_type="inline",
-        query="https://www.instagram.com/p/abc123/",
-        answer=AsyncMock(),
-    )
-    data = instagram.InstagramVideo(
-        id="ig-inline-1",
-        description="multi video post",
-        author="author",
-        media_list=[
-            instagram.InstagramMedia(url="https://cdn.example.com/1.mp4", type="video"),
-            instagram.InstagramMedia(url="https://cdn.example.com/2.mp4", type="video"),
-        ],
-    )
-
-    monkeypatch.setattr(instagram, "send_analytics", AsyncMock())
-    monkeypatch.setattr(instagram.db, "user_settings", AsyncMock(return_value=settings))
+@pytest.fixture
+def message(monkeypatch):
+    monkeypatch.setattr(instagram, "should_skip_duplicate_business_message", AsyncMock(return_value=False))
+    lease = Mock()
+    monkeypatch.setattr(instagram, "claim_message_request", AsyncMock(return_value=lease))
+    for key in ("react_to_message", "safe_edit_text", "safe_delete_message", "maybe_delete_user_message", "send_analytics"):
+        monkeypatch.setattr(instagram, key, AsyncMock())
+    monkeypatch.setattr(instagram, "load_user_settings", AsyncMock(return_value=SETTINGS))
     monkeypatch.setattr(instagram, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
-    monkeypatch.setattr(instagram.inst_service, "fetch_data", AsyncMock(return_value=data))
+    monkeypatch.setattr(instagram.db, "get_language", AsyncMock(return_value="en"))
+    monkeypatch.setattr(instagram, "handle_download_error", AsyncMock())
+    return SimpleNamespace(from_user=SimpleNamespace(id=1), chat=SimpleNamespace(id=10, type="private"),
+                           message_id=20, answer=AsyncMock(), reply_photo=AsyncMock(),
+                           reply_video=AsyncMock(), reply_media_group=AsyncMock()), lease
 
-    await instagram.inline_instagram_query(query)
 
-    results = query.answer.await_args.args[0]
-    assert len(results) == 1
-    result = results[0]
-    assert result.title == instagram.bm.inline_album_title("Instagram")
-    assert result.thumbnail_url == instagram.get_inline_service_icon("instagram")
-    deep_link = result.reply_markup.inline_keyboard[0][0].url
-    token = deep_link.split("?start=album_", 1)[1]
+@pytest.mark.asyncio
+async def test_instagram_media_group_uses_cached_file_ids(monkeypatch, message):
+    msg, lease = message
+    manifest = json.dumps({"version": 1, "items": [
+        {"kind": "photo", "file_id": "cached-photo-id"}, {"kind": "video", "file_id": "cached-video-id"}]})
+    cache = {"caption": json.dumps({"version": 1, "description": "caption"}), "album": manifest}
+    monkeypatch.setattr(instagram.db, "get_file_id", AsyncMock(side_effect=lambda k: next(
+        (value for kind, value in cache.items() if k == instagram._cache_key(URL, kind)), None)))
+    fetch = AsyncMock()
+    monkeypatch.setattr(instagram, "fetch_instagram_media", fetch)
+    msg.reply_media_group.return_value = [object(), object()]
+    await instagram.process_instagram(msg, direct_url=URL)
+    fetch.assert_not_awaited()
+    group = msg.reply_media_group.await_args.kwargs["media"]
+    assert [item.media for item in group] == ["cached-photo-id", "cached-video-id"]
+    lease.mark_success.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count,batches", [(2, [2]), (11, [9, 2]), (13, [10, 3])])
+async def test_instagram_media_group_sends_all_items_with_single_caption(monkeypatch, message, count, batches):
+    msg, lease = message
+    items = [media("photo", f"https://cdn.invalid/{i}.jpg") for i in range(count)]
+    monkeypatch.setattr(instagram, "fetch_instagram_media", AsyncMock(return_value=data(*items)))
+    async def send_group(media, **kwargs):
+        return [SimpleNamespace(video=None, photo=[SimpleNamespace(file_id=f"photo-{i}")]) for i in range(len(media))]
+    msg.reply_media_group.side_effect = send_group
+    await instagram.process_instagram(msg, direct_url=URL)
+    groups = [call.kwargs["media"] for call in msg.reply_media_group.await_args_list]
+    assert [len(group) for group in groups] == batches
+    assert sum(bool(item.caption) for group in groups for item in group) == 1
+    lease.mark_success.assert_called_once()
+    instagram.handle_download_error.assert_not_awaited()
+
+
+@pytest.fixture
+def inline_deps():
+    return HandlerDependencies(bot=SimpleNamespace(), db=SimpleNamespace(
+        get_language=AsyncMock(return_value="en"), user_settings=AsyncMock(return_value=SETTINGS),
+        get_file_id=AsyncMock(return_value="cached-photo-id"), add_file=AsyncMock()), send_analytics=AsyncMock())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("items,preview", [
+    ([media("video", "https://cdn.invalid/1.mp4"), media("video", "https://cdn.invalid/2.mp4")], None),
+    ([media("video", "https://cdn.invalid/1.mp4", "https://cdn.invalid/1.jpg"), media("video", "https://cdn.invalid/2.mp4")], "https://cdn.invalid/1.jpg"),
+    ([media("video", "https://cdn.invalid/1.mp4", "https://cdn.invalid/1.jpg"), media("photo", "https://cdn.invalid/2.jpg")], "https://cdn.invalid/1.jpg"),
+])
+async def test_inline_instagram_query_album_preview_and_deeplink(monkeypatch, inline_deps, items, preview):
+    query = SimpleNamespace(from_user=SimpleNamespace(id=42), chat_type="inline", query=URL, answer=AsyncMock())
+    monkeypatch.setattr(instagram_inline, "fetch_instagram_media", AsyncMock(return_value=data(*items)))
+    answer = AsyncMock()
+    await instagram_inline.handle_instagram_inline_query(query, deps=inline_deps, channel_id=None,
+        get_bot_url_fn=AsyncMock(return_value="https://t.me/maxloadbot"), safe_answer_inline_query_fn=answer)
+    result = answer.await_args.args[1][0]
+    assert result.thumbnail_url == (preview or instagram_inline.get_inline_service_icon("instagram"))
+    token = result.reply_markup.inline_keyboard[0][0].url.split("?start=album_")[1]
     request = get_inline_album_request(token)
-    assert request is not None
-    assert request.service == "instagram"
-    assert request.url.rstrip("/") == "https://www.instagram.com/p/abc123"
+    assert request.service == "instagram" and request.url == URL
 
 
 @pytest.mark.asyncio
-async def test_inline_instagram_query_returns_send_button_for_single_photo(monkeypatch):
-    settings = {
-        "captions": "on",
-        "delete_message": "off",
-        "info_buttons": "on",
-        "url_button": "on",
-        "audio_button": "on",
-    }
-    query = SimpleNamespace(
-        from_user=SimpleNamespace(id=42),
-        chat_type="inline",
-        query="https://www.instagram.com/p/photo123/",
-        answer=AsyncMock(),
-    )
-    data = instagram.InstagramVideo(
-        id="ig-photo-inline",
-        description="single photo post",
-        author="author",
-        media_list=[instagram.InstagramMedia(url="https://cdn.example.com/photo.jpg", type="photo")],
-    )
-
-    monkeypatch.setattr(instagram, "CHANNEL_ID", 12345)
-    monkeypatch.setattr(instagram, "send_analytics", AsyncMock())
-    monkeypatch.setattr(instagram.db, "user_settings", AsyncMock(return_value=settings))
-    monkeypatch.setattr(instagram.db, "get_file_id", AsyncMock(return_value=None))
-    monkeypatch.setattr(instagram, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
-    monkeypatch.setattr(instagram.inst_service, "fetch_data", AsyncMock(return_value=data))
-
-    await instagram.inline_instagram_query(query)
-
-    results = query.answer.await_args.args[0]
-    assert len(results) == 1
-    result = results[0]
+async def test_inline_instagram_query_returns_send_button_for_single_photo(monkeypatch, inline_deps):
+    query = SimpleNamespace(from_user=SimpleNamespace(id=42), chat_type="inline", query=URL, answer=AsyncMock())
+    monkeypatch.setattr(instagram_inline, "fetch_instagram_media", AsyncMock(return_value=data(media("photo", "https://cdn.invalid/photo.jpg"))))
+    answer = AsyncMock()
+    await instagram_inline.handle_instagram_inline_query(query, deps=inline_deps, channel_id=None,
+        get_bot_url_fn=AsyncMock(return_value="https://t.me/maxloadbot"), safe_answer_inline_query_fn=answer)
+    result = answer.await_args.args[1][0]
     assert result.title == "Instagram Photo"
-    assert result.reply_markup.inline_keyboard[0][0].text == "Enviar foto inline"
-    assert result.thumbnail_url == "https://cdn.example.com/photo.jpg"
+    assert result.reply_markup.inline_keyboard[0][0].text == "Send photo inline"
+    assert result.thumbnail_url == "https://cdn.invalid/photo.jpg"
 
 
 @pytest.mark.asyncio
-async def test_inline_instagram_query_prefers_video_thumb_for_album_preview(monkeypatch):
-    settings = {
-        "captions": "on",
-        "delete_message": "off",
-        "info_buttons": "on",
-        "url_button": "on",
-        "audio_button": "on",
-    }
-    query = SimpleNamespace(
-        from_user=SimpleNamespace(id=42),
-        chat_type="inline",
-        query="https://www.instagram.com/p/xyz123/",
-        answer=AsyncMock(),
-    )
-    data = instagram.InstagramVideo(
-        id="ig-inline-2",
-        description="multi video post",
-        author="author",
-        media_list=[
-            instagram.InstagramMedia(url="https://cdn.example.com/1.mp4", type="video", thumb="https://cdn.example.com/1.jpg"),
-            instagram.InstagramMedia(url="https://cdn.example.com/2.mp4", type="video", thumb="https://cdn.example.com/2.jpg"),
-        ],
-    )
-
-    monkeypatch.setattr(instagram, "send_analytics", AsyncMock())
-    monkeypatch.setattr(instagram.db, "user_settings", AsyncMock(return_value=settings))
-    monkeypatch.setattr(instagram, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
-    monkeypatch.setattr(instagram.inst_service, "fetch_data", AsyncMock(return_value=data))
-
-    await instagram.inline_instagram_query(query)
-
-    results = query.answer.await_args.args[0]
-    assert len(results) == 1
-    result = results[0]
-    assert result.photo_url == "https://cdn.example.com/1.jpg"
-    assert result.thumbnail_url == "https://cdn.example.com/1.jpg"
-
-
-@pytest.mark.asyncio
-async def test_inline_instagram_query_uses_first_media_preview_for_mixed_album(monkeypatch):
-    settings = {
-        "captions": "on",
-        "delete_message": "off",
-        "info_buttons": "on",
-        "url_button": "on",
-        "audio_button": "on",
-    }
-    query = SimpleNamespace(
-        from_user=SimpleNamespace(id=42),
-        chat_type="inline",
-        query="https://www.instagram.com/p/mixed123/",
-        answer=AsyncMock(),
-    )
-    data = instagram.InstagramVideo(
-        id="ig-inline-mixed",
-        description="mixed media post",
-        author="author",
-        media_list=[
-            instagram.InstagramMedia(url="https://cdn.example.com/1.mp4", type="video", thumb="https://cdn.example.com/1.jpg"),
-            instagram.InstagramMedia(url="https://cdn.example.com/2.jpg", type="photo"),
-        ],
-    )
-
-    monkeypatch.setattr(instagram, "send_analytics", AsyncMock())
-    monkeypatch.setattr(instagram.db, "user_settings", AsyncMock(return_value=settings))
-    monkeypatch.setattr(instagram, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
-    monkeypatch.setattr(instagram.inst_service, "fetch_data", AsyncMock(return_value=data))
-
-    await instagram.inline_instagram_query(query)
-
-    results = query.answer.await_args.args[0]
-    assert len(results) == 1
-    result = results[0]
-    assert result.photo_url == "https://cdn.example.com/1.jpg"
-    assert result.thumbnail_url == "https://cdn.example.com/1.jpg"
-    assert result.caption == instagram.bm.captions(settings["captions"], data.description, "https://t.me/maxloadbot")
-    assert result.caption == instagram.bm.captions(settings["captions"], data.description, "https://t.me/maxloadbot")
-
-
-@pytest.mark.asyncio
-async def test_chosen_inline_instagram_result_edits_inline_photo(monkeypatch):
-    settings = {
-        "captions": "on",
-        "delete_message": "off",
-        "info_buttons": "on",
-        "url_button": "on",
-        "audio_button": "on",
-    }
-    token = create_inline_video_request(
-        "instagram",
-        "https://www.instagram.com/p/photo123/",
-        42,
-        settings,
-    )
-    result = SimpleNamespace(
-        result_id=f"instagram_inline:{token}",
-        inline_message_id="inline-inst-photo",
-        from_user=SimpleNamespace(full_name="Inline User"),
-    )
-    data = instagram.InstagramVideo(
-        id="ig-photo-inline",
-        description="single photo post",
-        author="author",
-        media_list=[instagram.InstagramMedia(url="https://cdn.example.com/photo.jpg", type="photo")],
-    )
-
-    monkeypatch.setattr(instagram.inst_service, "fetch_data", AsyncMock(return_value=data))
-    monkeypatch.setattr(instagram.db, "get_file_id", AsyncMock(return_value="cached-photo-id"))
-    monkeypatch.setattr(instagram, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
-    monkeypatch.setattr(instagram, "safe_edit_inline_text", AsyncMock(return_value=True))
-    monkeypatch.setattr(instagram, "safe_edit_inline_media", AsyncMock(return_value=True))
-
-    await instagram.chosen_inline_instagram_result(result)
-
-    media = instagram.safe_edit_inline_media.await_args.args[2]
-    assert media.media == "cached-photo-id"
+async def test_chosen_inline_instagram_result_edits_cached_photo(monkeypatch, inline_deps):
+    token = create_inline_video_request("instagram", URL, 42, SETTINGS)
+    monkeypatch.setattr(instagram_inline, "fetch_instagram_media", AsyncMock(return_value=data(media("photo", "https://cdn.invalid/photo.jpg"))))
+    edit = AsyncMock(return_value=True)
+    await instagram_inline.send_inline_instagram_media(token=token, inline_message_id="inline-photo", actor_name="User",
+        actor_user_id=42, request_event_id="event", duplicate_handler="chosen", deps=inline_deps, channel_id=None,
+        max_file_size=100000, get_bot_url_fn=AsyncMock(return_value="https://t.me/maxloadbot"),
+        safe_edit_inline_media_fn=edit, safe_edit_inline_text_fn=AsyncMock(return_value=True))
+    assert edit.await_args.args[2].media == "cached-photo-id"

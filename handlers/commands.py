@@ -1,3 +1,4 @@
+from i18n import t as _t
 import asyncio
 import re
 import shutil
@@ -191,11 +192,15 @@ def _help_keyboard(
     labels = help_copy(lang)
     if page == "start":
         existing = kb.start_keyboard(bot_username, ref_user_id=ref_user_id, lang=lang)
-        rows = [[InlineKeyboardButton(text=labels["help_button"], callback_data="help_menu:help")]]
+        rows = [[InlineKeyboardButton(text=labels["help_button"], callback_data="help_menu:help", style="primary")]]
         return InlineKeyboardMarkup(inline_keyboard=rows + existing.inline_keyboard)
     if page == "help":
         buttons = [
-            InlineKeyboardButton(text=labels[section][0], callback_data=f"help_menu:{section}")
+            InlineKeyboardButton(
+                text=labels[section][0],
+                callback_data=f"help_menu:{section}",
+                style="primary" if section == "downloads" else None,
+            )
             for section in HELP_SECTIONS
         ]
         rows = [buttons[:2], buttons[2:]]
@@ -240,7 +245,7 @@ async def ban_command(message: types.Message):
     is_en = str(user_lang).lower().startswith("en")
 
     target_id: Optional[int] = None
-    target_name = "Target" if is_en else "Alvo"
+    target_name = _t('handlers.commands.ban_command.978354db', None) if is_en else _t('handlers.commands.ban_command.978354db', None)
 
     # Permite banir respondendo a uma mensagem encaminhada no PV
     if message.reply_to_message:
@@ -261,33 +266,27 @@ async def ban_command(message: types.Message):
                 target_name = str(target_id)
             except ValueError:
                 await message.reply(
-                        "❌ Invalid numeric ID. Example: <code>/ban 123456789</code> "
-                        "or <code>/ban -100123456789</code>"
+                        _t('handlers.commands.ban_command.f7361713', None)
                         if is_en
                         else
-                        "❌ ID numérico inválido. Exemplo: <code>/ban 123456789</code> "
-                        "ou <code>/ban -100123456789</code>"
+                        _t('handlers.commands.ban_command.f7361713', None)
                     )
                 return
 
     if not target_id:
         await message.reply(
-            "⚠️ Send the command with the ID:\n"
-            "<code>/ban &lt;user_or_group_id&gt;</code>\n\n"
-            "Or reply to a forwarded message with <code>/ban</code>."
+            _t('handlers.commands.ban_command.b224bf13', None)
             if is_en
             else
-            "⚠️ Envie o comando com o ID:\n"
-            "<code>/ban &lt;id_usuario_ou_grupo&gt;</code>\n\n"
-            "Ou responda a uma mensagem encaminhada com <code>/ban</code>."
+            _t('handlers.commands.ban_command.b224bf13', None)
         )
         return
 
     if _is_admin(target_id):
         await message.reply(
-            "🚫 Administrators cannot be banned."
+            _t('handlers.commands.ban_command.2f0aa428', None)
             if is_en
-            else "🚫 Administradores não podem ser banidos."
+            else _t('handlers.commands.ban_command.2f0aa428', None)
         )
         return
 
@@ -302,19 +301,17 @@ async def ban_command(message: types.Message):
         await user_mod.db.ban_user(target_id)
         logging.info("Ban aplicado pelo admin no PV: target_id=%s", target_id)
         await message.reply(
-            f"🚫 <b>{target_name}</b> (<code>{target_id}</code>) "
-            f"was <b>banned</b> from the bot."
+            _t('handlers.commands.ban_command.7693a6c6', None, p0=target_name, p1=target_id)
             if is_en
             else
-            f"🚫 <b>{target_name}</b> (<code>{target_id}</code>) "
-            f"foi <b>banido</b> do bot."
+            _t('handlers.commands.ban_command.7693a6c6', None, p0=target_name, p1=target_id)
         )
     except Exception as exc:
         logging.exception("Erro ao banir target_id=%s: %s", target_id, exc)
         await message.reply(
-            f"❌ Error banning: {exc}"
+            _t('handlers.commands.ban_command.a7c93b70', None, p0=exc)
             if is_en
-            else f"❌ Erro ao banir: {exc}"
+            else _t('handlers.commands.ban_command.a7c93b70', None, p0=exc)
         )
 
 
@@ -330,7 +327,7 @@ async def unban_command(message: types.Message):
     is_en = str(user_lang).lower().startswith("en")
 
     target_id: Optional[int] = None
-    target_name = "Target" if is_en else "Alvo"
+    target_name = _t('handlers.commands.ban_command.978354db', None) if is_en else _t('handlers.commands.ban_command.978354db', None)
 
     if message.reply_to_message:
         fwd_user = getattr(message.reply_to_message, "forward_from", None)
@@ -349,23 +346,19 @@ async def unban_command(message: types.Message):
                 target_name = str(target_id)
             except ValueError:
                 await message.reply(
-                        "❌ Invalid numeric ID. Example: <code>/unban 123456789</code>"
+                        _t('handlers.commands.unban_command.39f42deb', None)
                         if is_en
                         else
-                        "❌ ID numérico inválido. Exemplo: <code>/unban 123456789</code>"
+                        _t('handlers.commands.unban_command.39f42deb', None)
                     )
                 return
 
     if not target_id:
         await message.reply(
-            "⚠️ Send the command with the ID:\n"
-            "<code>/unban &lt;user_or_group_id&gt;</code>\n\n"
-            "Or reply to a message with <code>/unban</code>."
+            _t('handlers.commands.unban_command.f56f7a97', None)
             if is_en
             else
-            "⚠️ Envie o comando com o ID:\n"
-            "<code>/unban &lt;id_usuario_ou_grupo&gt;</code>\n\n"
-            "Ou responda a uma mensagem com <code>/unban</code>."
+            _t('handlers.commands.unban_command.f56f7a97', None)
         )
         return
 
@@ -373,17 +366,17 @@ async def unban_command(message: types.Message):
         await user_mod.db.set_active(target_id)
         logging.info("Desban aplicado pelo admin no PV: target_id=%s", target_id)
         await message.reply(
-            f"✅ <b>{target_name}</b> (<code>{target_id}</code>) was <b>unbanned</b>."
+            _t('handlers.commands.unban_command.67c37fc3', None, p0=target_name, p1=target_id)
             if is_en
             else
-            f"✅ <b>{target_name}</b> (<code>{target_id}</code>) foi <b>desbanido</b>."
+            _t('handlers.commands.unban_command.67c37fc3', None, p0=target_name, p1=target_id)
         )
     except Exception as exc:
         logging.exception("Erro ao desbanir target_id=%s: %s", target_id, exc)
         await message.reply(
-            f"❌ Error unbanning: {exc}"
+            _t('handlers.commands.unban_command.c9bcc18d', None, p0=exc)
             if is_en
-            else f"❌ Erro ao desbanir: {exc}"
+            else _t('handlers.commands.unban_command.c9bcc18d', None, p0=exc)
         )
 
 
@@ -395,9 +388,25 @@ async def handle_bot_membership(update: ChatMemberUpdated):
     if new_status in {ChatMemberStatus.MEMBER, ChatMemberStatus.ADMINISTRATOR}:
         chat_id = chat.id
         chat_type_value = "private" if chat.type == ChatType.PRIVATE else "public"
-        chat_name = chat.title or getattr(chat, "full_name", None) or f"Chat {chat_id}"
+        chat_name = chat.title or getattr(chat, "full_name", None) or _t('handlers.admin.admin_send_to_chat.1744850b', None, p0=chat_id)
         chat_username = getattr(chat, "username", None)
-        language = getattr(chat, "language_code", None)
+        from html import escape
+        from i18n import normalize_locale, reset_locale, set_locale
+
+        try:
+            record = await user_mod.db.get_user_info(user_id=chat_id)
+            saved = getattr(record, "language", None)
+        except Exception:
+            saved = None
+        actor = getattr(update, "from_user", None)
+        language = normalize_locale(saved or getattr(actor, "language_code", None) or "en")
+
+        def membership_text(render, title):
+            token = set_locale(language)
+            try:
+                return render(escape(title), lang=language)
+            finally:
+                reset_locale(token)
 
         await user_mod.db.upsert_chat(
             user_id=chat_id,
@@ -416,13 +425,13 @@ async def handle_bot_membership(update: ChatMemberUpdated):
             if became_member:
                 await user_mod.bot.send_message(
                     chat_id=chat_id,
-                    text=bm.join_group(chat_title, lang=language),
+                    text=membership_text(bm.join_group, chat_title),
                     parse_mode="HTML",
                 )
             if became_admin:
                 await user_mod.bot.send_message(
                     chat_id=chat_id,
-                    text=bm.admin_rights_granted(chat_title, lang=language),
+                    text=membership_text(bm.admin_rights_granted, chat_title),
                     parse_mode="HTML",
                 )
     elif new_status in {ChatMemberStatus.KICKED, ChatMemberStatus.LEFT, ChatMemberStatus.RESTRICTED}:
@@ -591,6 +600,10 @@ def _clean_translation_input(text: str) -> str:
         if (
             "Powered by Save Vídeo DL Bot" in stripped
             or "Powered by Save Video DL Bot" in stripped
+            or "Desenvolvido por Save Vídeo DL Bot" in stripped
+            or "Desarrollado por Save Vídeo DL Bot" in stripped
+            or "بواسطة Save Vídeo DL Bot" in stripped
+            or "A cura di Save Vídeo DL Bot" in stripped
         ):
             continue
 
@@ -705,10 +718,16 @@ async def _translate_text_chunk(
         stderr=asyncio.subprocess.PIPE,
     )
 
-    stdout, stderr = await asyncio.wait_for(
-        proc.communicate(),
-        timeout=_TRAD_TIMEOUT_SECONDS,
-    )
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            proc.communicate(),
+            timeout=_TRAD_TIMEOUT_SECONDS,
+        )
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        if proc.returncode is None:
+            proc.kill()
+            await proc.communicate()
+        raise
 
     stderr_text = stderr.decode(
         "utf-8",
@@ -945,15 +964,10 @@ async def translate_command(message: types.Message):
             target_language,
         )
 
-        stderr_text = ""
-
         if not translated:
             logging.warning(
-                "Translation returned no text: "
-                "target=%s returncode=%s stderr=%s",
+                "Translation returned no text: target=%s",
                 target_language,
-                proc.returncode,
-                stderr_text[:300],
             )
 
             await message.reply(

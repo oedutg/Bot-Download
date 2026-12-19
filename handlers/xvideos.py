@@ -10,7 +10,6 @@ from aiogram.enums import ChatAction
 from aiogram.types import FSInputFile
 from aiogram.exceptions import TelegramBadRequest
 import hashlib
-import keyboards as kb
 from services.settings import normalize_setting_value
 
 import messages as bm
@@ -113,7 +112,7 @@ async def handle_xvideos(message: types.Message) -> None:
         settings = await load_user_settings(db, message)
         language = settings.get("language") or await db.get_language(message.from_user.id)
         if not business_id:
-            status = await message.answer(bm.downloading_video_status(lang=language))
+            status = await message.answer(bm.downloading_video_status(lang=language, platform='Xvideos'))
         await bot.send_chat_action(
             chat_id=message.chat.id,
             action=ChatAction.UPLOAD_VIDEO,
@@ -162,11 +161,11 @@ async def handle_xvideos(message: types.Message) -> None:
                     if status:
                         await safe_edit_text(
                             status,
-                            bm.uploading_status(lang=language),
+                            bm.uploading_status(lang=language, platform='Xvideos'),
                         )
 
                     if como_arquivo:
-                        enviado = await message.answer_document(
+                        enviado = await message.reply_document(
                             document=cached_id,
                             caption=caption,
                             parse_mode="HTML",
@@ -175,7 +174,7 @@ async def handle_xvideos(message: types.Message) -> None:
                             allow_sending_without_reply=True,
                         )
                     else:
-                        enviado = await message.answer_video(
+                        enviado = await message.reply_video(
                             video=cached_id,
                             caption=caption,
                             parse_mode="HTML",
@@ -201,11 +200,11 @@ async def handle_xvideos(message: types.Message) -> None:
                     if status:
                         await safe_edit_text(
                             status,
-                            bm.uploading_status(lang=language),
+                            bm.uploading_status(lang=language, platform='Xvideos'),
                         )
 
                     if como_arquivo:
-                        enviado = await message.answer_document(
+                        enviado = await message.reply_document(
                             document=FSInputFile(media.path),
                             caption=caption,
                             parse_mode="HTML",
@@ -218,7 +217,7 @@ async def handle_xvideos(message: types.Message) -> None:
                             media.path
                         )
 
-                        enviado = await message.answer_video(
+                        enviado = await message.reply_video(
                             video=FSInputFile(media.path),
                             thumbnail=(
                                 FSInputFile(capa)
@@ -254,7 +253,7 @@ async def handle_xvideos(message: types.Message) -> None:
     except Exception as exc:
         # Source URLs and short-lived CDN tokens must never be written to logs.
         logging.warning("XVideos request failed: %s", type(exc).__name__)
-        await handle_download_error(message, business_id=business_id)
+        await handle_download_error(message, error=exc, business_id=business_id)
     finally:
         if status:
             await safe_delete_message(status)

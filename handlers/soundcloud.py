@@ -1,3 +1,4 @@
+from i18n import t as _t
 import re
 from typing import Optional
 
@@ -19,7 +20,6 @@ from handlers.utils import (
     handle_download_error,
     load_user_settings,
     make_retry_status_notifier,
-    make_status_text_progress_updater,
     maybe_delete_user_message,
     react_to_message,
     remove_file,
@@ -132,7 +132,7 @@ async def process_soundcloud(message: types.Message, direct_url: Optional[str] =
         bot_url = await get_bot_url(bot)
         bot_avatar = await get_bot_avatar_thumbnail(bot)
         if show_service_status:
-            status_message = await message.answer(bm.downloading_audio_status(lang=user_lang))
+            status_message = await message.answer(bm.downloading_audio_status(lang=user_lang, platform='SoundCloud'))
 
         cache_key = build_audio_cache_key(source_url)
         track: Optional[SoundCloudTrack] = None
@@ -141,12 +141,12 @@ async def process_soundcloud(message: types.Message, direct_url: Optional[str] =
             await safe_edit_text(status_message, text)
 
         async def _send_cached(file_id: str):
-            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang))
+            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang, platform='SoundCloud'))
             await send_chat_action_if_needed(
                 bot, message.chat.id, "upload_audio", business_id
             )
             return await send_audio_with_thumbnail(
-                message.answer_audio,
+                message.reply_audio,
                 audio=file_id,
                 caption=bm.captions(user_settings["captions"], None, bot_url),
                 bot_url=bot_url,
@@ -162,13 +162,11 @@ async def process_soundcloud(message: types.Message, direct_url: Optional[str] =
             return True
 
         async def _download_audio():
-            on_progress = make_status_text_progress_updater("SoundCloud audio", _edit_status)
             audio_metrics = await retry_async_operation(
                 lambda: soundcloud_service.download_media(
                     track.source_url,
                     user_id=message.from_user.id,
                     chat_id=message.chat.id,
-                    on_progress=on_progress,
                     request_id=f"soundcloud_audio:{message.chat.id}:{message.message_id}",
                 ),
                 should_retry_result=lambda result: result is None,
@@ -193,7 +191,7 @@ async def process_soundcloud(message: types.Message, direct_url: Optional[str] =
             )
 
         async def _send_downloaded(path: str, prepared_metadata):
-            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang))
+            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang, platform='SoundCloud'))
             await send_chat_action_if_needed(
                 bot, message.chat.id, "upload_audio", business_id
             )
@@ -204,7 +202,7 @@ async def process_soundcloud(message: types.Message, direct_url: Optional[str] =
                 else bot_avatar
             )
             return await send_audio_with_thumbnail(
-                message.answer_audio,
+                message.reply_audio,
                 audio=FSInputFile(
                     path,
                     filename=build_audio_filename(track.title),
@@ -228,7 +226,7 @@ async def process_soundcloud(message: types.Message, direct_url: Optional[str] =
             await handle_download_error(message, business_id=business_id)
 
         async def _on_too_large():
-            await message.answer(bm.audio_too_large(lang=user_lang), allow_sending_without_reply=True)
+            await message.reply(bm.audio_too_large(lang=user_lang), allow_sending_without_reply=True)
 
         async def _on_cache_store_error(exc: Exception) -> None:
             logging.error(
@@ -258,7 +256,7 @@ async def process_soundcloud(message: types.Message, direct_url: Optional[str] =
         )
     except Exception as exc:
         logging.exception("Error processing SoundCloud request: error=%s", exc)
-        await handle_download_error(message, business_id=message.business_connection_id)
+        await handle_download_error(message, error=exc, business_id=message.business_connection_id)
     finally:
         if request_lease is not None:
             request_lease.finish()
@@ -306,9 +304,7 @@ async def inline_soundcloud_query(query: types.InlineQuery):
             types.InlineQueryResultArticle(
                 id=f"soundcloud_inline:{token}",
                 title=(
-                    "Áudio do SoundCloud"
-                    if not str(user_lang).lower().startswith("en")
-                    else "SoundCloud Audio"
+                    _t('handlers.soundcloud.inline_soundcloud_query.78d340da', None)
                 ),
                 description=track.title
                 or bm.inline_send_audio_description(lang=user_lang),
@@ -385,17 +381,15 @@ async def _send_inline_soundcloud_audio(
             return
 
         async def _send_cached(_file_id: str):
-            await _edit_inline_status(bm.uploading_status(lang=user_lang))
+            await _edit_inline_status(bm.uploading_status(lang=user_lang, platform='SoundCloud'))
             return None
 
         async def _download_audio():
-            await _edit_inline_status(bm.downloading_audio_status(lang=user_lang))
-            on_progress = make_status_text_progress_updater("SoundCloud audio", _edit_inline_status)
+            await _edit_inline_status(bm.downloading_audio_status(lang=user_lang, platform='SoundCloud'))
             return await retry_async_operation(
                 lambda: soundcloud_service.download_media(
                     track.source_url,
                     user_id=request.owner_user_id,
-                    on_progress=on_progress,
                     request_id=f"soundcloud_inline:{request.owner_user_id}:{request_event_id}",
                 ),
                 should_retry_result=lambda result: result is None,
@@ -424,7 +418,7 @@ async def _send_inline_soundcloud_audio(
             )
 
         async def _send_downloaded(path: str, prepared_metadata):
-            await _edit_inline_status(bm.uploading_status(lang=user_lang))
+            await _edit_inline_status(bm.uploading_status(lang=user_lang, platform='SoundCloud'))
             audio_thumbnail = (
                 FSInputFile(str(prepared_metadata.thumbnail_path), filename="cover.jpg")
                 if prepared_metadata.thumbnail_path
