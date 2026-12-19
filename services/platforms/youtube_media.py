@@ -27,11 +27,11 @@ from utils.download_manager import (
 logging = logging.bind(service="youtube_media")
 
 YTDLP_FORMAT_720 = (
-    "bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
-    "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
-    "bestvideo+bestaudio/"
-    "best[ext=mp4]/"
-    "best"
+    "best[height<=720][ext=mp4][vcodec^=avc1][acodec!=none]/"
+    "bestvideo[height<=720][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
+    "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/"
+    "bestvideo[height<=720]+bestaudio/"
+    "best[height<=720][ext=mp4]/best[height<=720]"
 )
 YTDLP_SPEED_OPTS: dict[str, Any] = {
     "quiet": True,

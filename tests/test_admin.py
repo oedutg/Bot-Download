@@ -315,6 +315,8 @@ async def test_perf_metrics_reports_queue_load_and_bottleneck(monkeypatch):
 
     monkeypatch.setattr(admin, "get_download_queue", lambda: fake_queue)
 
+    monkeypatch.setattr(admin.db, "get_file_cache_stats", lambda: {"hits": 2, "misses": 1, "hit_rate_pct": 66.7})
+
     await admin.perf_metrics(message)
 
     text = message.answer.await_args.args[0]
