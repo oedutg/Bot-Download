@@ -250,7 +250,6 @@ async def deliver_inline_video(
     """Serve a single video inline, downloading and uploading it to the cache
     channel once."""
     log = log or logging
-    utils = _handler_utils()
     db_id = await deps.db.get_file_id(cache_key)
     video_meta = {}
 

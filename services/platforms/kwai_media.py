@@ -7,6 +7,7 @@ import logging
 import re
 from html.parser import HTMLParser
 from urllib.parse import parse_qs, urlparse
+from urllib.parse import urljoin as _kwai_join, urlsplit as _kwai_split
 
 import aiohttp
 
@@ -848,7 +849,6 @@ async def extract_kwai_video_page(url: str, *, firefox_profile: str | None = Non
 
 
 # Kwai: normaliza links de compartilhamento
-from urllib.parse import urljoin as _kwai_join, urlsplit as _kwai_split
 
 _kwai_original_extract = extract_kwai_video_page
 

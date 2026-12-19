@@ -60,7 +60,6 @@ def patch_pinterest_source(source: str) -> str:
         len(lines),
     )
     function_text = "".join(lines[anchor_line:next_func])
-    bad = "                **(await build_video_send_kwargs(path)),"
     # The old code has 16 spaces; accept the underlying expression regardless
     # of slight local formatting changes to the media upload parameters.
     if "**(await build_video_send_kwargs(path))," not in function_text:

@@ -1,13 +1,11 @@
 from i18n import t as _t
 from config import OUTPUT_DIR
 from services.platforms.twitter_media import download_twitter_media
-import asyncio
 import os
 import re
 from typing import Optional
 
 from aiogram import types
-from aiogram.types import FSInputFile
 
 import keyboards as kb
 import messages as bm
@@ -16,7 +14,6 @@ from handlers.utils import (
     build_inline_album_result,
     build_start_deeplink_url,
     get_bot_url,
-    remove_file,
     safe_answer_inline_query,
     safe_edit_inline_media,
     safe_edit_inline_text,
@@ -28,7 +25,6 @@ from services.inline.send_flow import (
     StatusEditor,
     deliver_inline_photo,
     deliver_inline_video,
-    ensure_album_preview_file_id,
     run_inline_send_flow,
 )
 from services.inline.service_icons import get_inline_service_icon
@@ -36,7 +32,6 @@ from services.inline.video_requests import (
     create_inline_video_request,
     reset_inline_video_request,
 )
-from services.platforms.twitter_media import download_twitter_media
 
 logging = logging.bind(service="twitter_inline")
 

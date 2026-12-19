@@ -1,12 +1,10 @@
 from i18n import t as _t
 import logging
 import time
-from datetime import datetime, timezone
 
 from aiogram import BaseMiddleware
 from aiogram.exceptions import (
-    TelegramAPIError, TelegramBadRequest,
-    TelegramForbiddenError, TelegramNotFound,
+    TelegramAPIError,
 )
 from aiogram.types import (
     CallbackQuery,
@@ -14,7 +12,6 @@ from aiogram.types import (
     InlineQueryResultsButton,
     EphemeralMessageParameters,
     Message,
-    Chat,
 )
 
 import config

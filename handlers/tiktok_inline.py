@@ -1,5 +1,4 @@
 from i18n import t as _t
-import asyncio
 import datetime
 import re
 from typing import Optional
@@ -18,19 +17,17 @@ from handlers.utils import (
     safe_edit_inline_media,
     safe_edit_inline_text,
 )
-from services.logger import logger as logging, summarize_text_for_log, summarize_url_for_log
+from services.logger import logger as logging, summarize_text_for_log
 from services.inline.album_links import create_inline_album_request
 from services.inline.send_flow import (
     InlineFlowState,
     StatusEditor,
-    deliver_inline_photo,
     deliver_inline_video,
     ensure_album_preview_file_id,
     run_inline_send_flow,
 )
 from services.inline.service_icons import get_inline_service_icon
 from services.inline.video_requests import (
-    complete_inline_video_request,
     create_inline_video_request,
     reset_inline_video_request,
 )

@@ -1,6 +1,5 @@
 from i18n import t as _t
 import asyncio
-import html
 import os
 import re
 import aiohttp

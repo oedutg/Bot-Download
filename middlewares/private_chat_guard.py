@@ -84,7 +84,7 @@ class PrivateChatGuardMiddleware(BaseMiddleware):
         # Recupera o idioma preferido do usuário das configurações ou do Telegram
         user_settings = data.get("user_settings", {})
         user_lang = user_settings.get("language") or (
-            event.from_user.language_code if event.from_user else "en"
+            getattr(event.from_user, "language_code", None) or "en"
         )
 
         # Antispam managers may delete the user's link before we finish

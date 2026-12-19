@@ -14,10 +14,11 @@ from services.settings import (
 import handlers.user as user_mod
 from services.runtime.command_menu import sync_command_menu
 
+from middlewares.group_adult_guard import settings_keyboard as adult_group_keyboard
+
 logging = logging.bind(service="settings_menu")
 
 
-from middlewares.group_adult_guard import settings_keyboard as adult_group_keyboard
 
 def _admin_statuses() -> set[ChatMemberStatus]:
     statuses = {ChatMemberStatus.ADMINISTRATOR}

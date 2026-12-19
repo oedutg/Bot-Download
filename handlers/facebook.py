@@ -15,7 +15,6 @@ import re
 import shutil
 import tempfile
 import time
-from typing import Optional
 
 from aiogram import F, Router, types
 from aiogram.filters import Command
@@ -153,19 +152,19 @@ async def _send_cached(message: types.Message, cache: dict,
     if len(entries) == 1:
         item = entries[0]
         if item["kind"] == "video":
-            return await message.answer_video(reply_to_message_id=message.message_id, 
+            return await message.answer_video(reply_to_message_id=message.message_id,
                 video=item["file_id"], caption=caption or None,
                 parse_mode=ParseMode.HTML, supports_streaming=True,
                 reply_markup=keyboard, allow_sending_without_reply=True,
             )
         if item["kind"] == "photo":
-            return await message.answer_photo(reply_to_message_id=message.message_id, 
+            return await message.answer_photo(reply_to_message_id=message.message_id,
                 photo=item["file_id"], caption=caption or None,
                 parse_mode=ParseMode.HTML,
                 reply_markup=keyboard, allow_sending_without_reply=True,
             )
         if item["kind"] == "document":
-            return await message.answer_document(reply_to_message_id=message.message_id, 
+            return await message.answer_document(reply_to_message_id=message.message_id,
                 document=item["file_id"], caption=caption or None,
                 parse_mode=ParseMode.HTML,
                 reply_markup=keyboard, allow_sending_without_reply=True,
@@ -181,7 +180,7 @@ async def _send_cached(message: types.Message, cache: dict,
             media=entry["file_id"], caption=item_caption,
             parse_mode=ParseMode.HTML,
         ))
-    sent = await message.answer_media_group(reply_to_message_id=message.message_id, 
+    sent = await message.answer_media_group(reply_to_message_id=message.message_id,
         media=album, allow_sending_without_reply=True,
     )
     # Telegram doesn't support inline buttons on media groups. The user
@@ -649,7 +648,7 @@ async def process_facebook_link(
             item = result.media_list[0]
             file = FSInputFile(item.url, filename=os.path.basename(item.url))
             if settings.get("as_document") == "on":
-                sent_media = await message.answer_document(reply_to_message_id=message.message_id, 
+                sent_media = await message.answer_document(reply_to_message_id=message.message_id,
                     document=file, caption=caption or None,
                     parse_mode=ParseMode.HTML,
                     disable_content_type_detection=True,
@@ -657,7 +656,7 @@ async def process_facebook_link(
                 )
             elif item.type == "video":
                 preview_path = item.thumb if item.thumb and os.path.isfile(item.thumb) else None
-                sent_media = await message.answer_video(reply_to_message_id=message.message_id, 
+                sent_media = await message.answer_video(reply_to_message_id=message.message_id,
                     video=file,
                     thumbnail=FSInputFile(preview_path, filename="thumbnail.jpg") if preview_path else None,
                     cover=FSInputFile(preview_path, filename="cover.jpg") if preview_path else None,
@@ -669,7 +668,7 @@ async def process_facebook_link(
                     reply_markup=keyboard, allow_sending_without_reply=True,
                 )
             else:
-                sent_media = await message.answer_photo(reply_to_message_id=message.message_id, 
+                sent_media = await message.answer_photo(reply_to_message_id=message.message_id,
                     photo=file, caption=caption or None,
                     parse_mode=ParseMode.HTML,
                     reply_markup=keyboard, allow_sending_without_reply=True,

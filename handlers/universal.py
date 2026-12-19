@@ -463,11 +463,6 @@ async def process_universal_link(
 
         media_count = len(res.media_list)
         first_item = res.media_list[0] if media_count > 0 else None
-        preview_url = (
-            first_item.thumb
-            if (first_item and hasattr(first_item, "thumb") and first_item.thumb)
-            else None
-        )
 
         is_first_image = _is_image_item(first_item) if first_item else False
         keyboard = _universal_keyboard(

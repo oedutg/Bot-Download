@@ -1,3 +1,9 @@
+import logging
+import sqlite3
+import time
+from contextlib import closing
+from html import escape
+from pathlib import Path
 import re
 from urllib.parse import urlsplit
 
@@ -36,12 +42,6 @@ def should_block(update):
     return in_group(getattr(cb, "message", None)) and (getattr(cb, "data", None) or "").startswith(("xv:", "ph:", "ep:"))
 
 
-import logging
-import sqlite3
-import time
-from contextlib import closing
-from html import escape
-from pathlib import Path
 
 DB = Path(__file__).resolve().parents[1] / ".adult-group-settings.sqlite3"
 _recent = {}

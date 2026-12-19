@@ -17,6 +17,10 @@ import keyboards as kb
 import messages as bm
 from app_context import bot, db, send_analytics
 from config import OUTPUT_DIR
+from config import CHANNEL_ID, MAX_FILE_SIZE
+from handlers.deps import HandlerDependencies
+from handlers.inline_utils import register_inline_send_handlers
+from handlers.instagram_inline import handle_instagram_inline_query, send_inline_instagram_media
 from handlers.request_dedupe import claim_message_request
 from handlers.utils import (
     get_bot_url,
@@ -408,10 +412,6 @@ async def process_instagram(message: types.Message, direct_url: Optional[str] = 
         if request_lease is not None:
             request_lease.finish()
 
-from config import CHANNEL_ID, MAX_FILE_SIZE
-from handlers.deps import HandlerDependencies
-from handlers.inline_utils import register_inline_send_handlers
-from handlers.instagram_inline import handle_instagram_inline_query, send_inline_instagram_media
 
 _instagram_deps = HandlerDependencies(bot=bot, db=db, send_analytics=send_analytics)
 

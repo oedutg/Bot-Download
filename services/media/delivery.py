@@ -254,8 +254,8 @@ def make_video_or_document_senders(
     Callable[[types.Message], str | None],
 ]:
     """Build the (send_cached, send_downloaded, extract_file_id) triple shared
-    by the single-video message flows: as_document switches reply_document
-    (with disable_content_type_detection) vs reply_video, and a cached send
+    by the single-video message flows: as_document switches answer_document
+    (with disable_content_type_detection) vs answer_video, and a cached send
     that hits TelegramBadRequest resolves to None so the flow re-downloads."""
 
     async def send_cached(file_id: str) -> types.Message | None:
@@ -267,7 +267,7 @@ def make_video_or_document_senders(
         )
         try:
             if as_document:
-                return await message.reply_document(
+                return await message.answer_document(
                     document=file_id,
                     allow_sending_without_reply=True,
                     caption=caption,
@@ -275,7 +275,7 @@ def make_video_or_document_senders(
                     parse_mode=parse_mode or "HTML",
                     disable_content_type_detection=True,
                 )
-            return await message.reply_video(
+            return await message.answer_video(
                 video=file_id,
                 allow_sending_without_reply=True,
                 caption=caption,
@@ -287,7 +287,7 @@ def make_video_or_document_senders(
 
     async def send_downloaded(path: str) -> types.Message:
         if as_document:
-            return await message.reply_document(
+            return await message.answer_document(
                 document=FSInputFile(path),
                 allow_sending_without_reply=True,
                 caption=caption,
@@ -297,7 +297,7 @@ def make_video_or_document_senders(
             )
         video_kwargs, thumb_path = await build_video_send_kwargs(path)
         try:
-            return await message.reply_video(
+            return await message.answer_video(
                 video=FSInputFile(path),
                 allow_sending_without_reply=True,
                 caption=caption,
@@ -389,8 +389,12 @@ async def send_cached_media_entries(
 
     if len(entries) > 1:
         last_sent_message = None
-        for offset in range(0, len(entries), 10):
-            batch = entries[offset:offset + 10]
+        offset = 0
+        while offset < len(entries):
+            remaining = len(entries) - offset
+            # Telegram albums require 2–10 items. Avoid leaving a singleton.
+            batch_size = 9 if remaining == 11 else min(10, remaining)
+            batch = entries[offset:offset + batch_size]
             video_kwargs_by_index: dict[int, dict[str, Any]] = {}
             thumbnail_paths: list[str] = []
             if not as_document:
@@ -461,6 +465,8 @@ async def send_cached_media_entries(
                         Path(thumbnail_path).unlink(missing_ok=True)
                     except OSError:
                         pass
+
+            offset += batch_size
 
         return last_sent_message
 

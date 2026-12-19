@@ -1,12 +1,9 @@
 from i18n import t as _t
-import asyncio
-import datetime
 import os
 import re
 from typing import Optional
 
 from aiogram import types
-from aiogram.types import FSInputFile
 
 import keyboards as kb
 import messages as bm
@@ -32,7 +29,6 @@ from services.inline.send_flow import (
 )
 from services.inline.service_icons import get_inline_service_icon
 from services.inline.video_requests import (
-    complete_inline_video_request,
     create_inline_video_request,
     reset_inline_video_request,
 )

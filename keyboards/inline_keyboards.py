@@ -1,3 +1,4 @@
+from functools import wraps as _start_style_wraps
 from i18n import get_locale as _get_locale
 from i18n import normalize_locale as _normalize_locale
 from i18n import t as _t
@@ -205,7 +206,7 @@ def return_field_keyboard(
                 )
             ],
             [
-                InlineKeyboardButton(style="primary", 
+                InlineKeyboardButton(style="primary",
                     text=(opt_bal) + (" · Recomendada" if (lang or "pt").lower().startswith("pt") else " · Recommended"), callback_data="setting:video_quality:balanced"
                 )
             ],
@@ -639,7 +640,6 @@ def channel_subscription_keyboard(lang: str = DEFAULT_LANG) -> InlineKeyboardMar
 
 
 # Estilo do /start: destacar apenas o modo inline
-from functools import wraps as _start_style_wraps
 
 _start_without_highlight = start_keyboard
 

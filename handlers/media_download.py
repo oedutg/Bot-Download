@@ -3,7 +3,7 @@ import asyncio
 from aiogram import types
 
 import messages as bm
-from app_context import bot, db, send_analytics
+from app_context import db, send_analytics
 from config import (
     BATCH_LINKS_MAX_CONCURRENCY,
     BATCH_LINKS_MAX_ITEMS,
@@ -19,7 +19,7 @@ from handlers.utils import (
 from services.download.queue import get_download_queue
 from services.logger import logger as logging, summarize_url_for_log
 from services.inline.album_links import get_inline_album_request
-from services.links.detection import extract_supported_link, extract_supported_links
+from services.links.detection import extract_supported_link
 
 logging = logging.bind(service="media_download")
 

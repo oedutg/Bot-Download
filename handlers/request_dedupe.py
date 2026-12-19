@@ -4,9 +4,7 @@ from utils.download_errors import reset_failures
 from dataclasses import dataclass
 
 from aiogram import types
-from aiogram.exceptions import TelegramBadRequest
 
-import messages as bm
 from services.runtime.request_dedupe import claim_request, finish_request
 
 

@@ -1,5 +1,4 @@
 from utils.download_errors import best_failure, close_failure_context, failure_context, note_failure
-from i18n import normalize_locale as _normalize_locale
 from i18n import t as _t
 from services.settings import resolve_video_quality_format
 import secrets

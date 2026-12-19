@@ -10,7 +10,6 @@ from aiogram.enums import ChatAction
 from aiogram.types import FSInputFile
 from aiogram.exceptions import TelegramBadRequest
 import hashlib
-import keyboards as kb
 from services.settings import normalize_setting_value
 
 import messages as bm

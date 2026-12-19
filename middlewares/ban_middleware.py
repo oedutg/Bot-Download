@@ -53,7 +53,7 @@ class UserBannedMiddleware(BaseMiddleware):
 
         user_status = await self._get_status(message.from_user.id)
         user_lang = data.get("user_lang") or _normalize_lang(
-            message.from_user.language_code
+            getattr(message.from_user, "language_code", None)
         )
 
         if user_status == "ban":
@@ -79,7 +79,7 @@ class UserBannedMiddleware(BaseMiddleware):
 
         user_status = await self._get_status(callback_query.from_user.id)
         user_lang = data.get("user_lang") or _normalize_lang(
-            callback_query.from_user.language_code
+            getattr(callback_query.from_user, "language_code", None)
         )
 
         if user_status == "ban":

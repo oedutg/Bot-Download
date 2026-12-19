@@ -2,11 +2,9 @@ from services.platforms.firefox_cookies import firefox_ytdlp_options
 import asyncio
 import glob
 import os
-import subprocess
-from typing import Any, Callable, Optional
+from typing import Any, Optional
 
 from services.logger import logger as logging
-from services.download.queue import QueueBackpressureError, QueueRateLimitError, get_download_queue
 from services.platforms.tiktok_common import _safe_int, get_video_id_from_url
 from services.platforms.ytdlp_helpers import (
     mp3_extract_postprocessors,

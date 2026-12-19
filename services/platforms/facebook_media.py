@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 from typing import Callable, Optional
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 from html import unescape
@@ -895,7 +896,6 @@ async def download_facebook_media(
 
 
 
-import asyncio, json, os, re, signal
 FACEBOOK_BROWSER_ALBUM_MAX = 30
 
 
