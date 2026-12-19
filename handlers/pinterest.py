@@ -1,3 +1,4 @@
+from i18n import t as _t
 import asyncio
 import datetime
 import re
@@ -144,7 +145,7 @@ async def process_pinterest(message: types.Message, direct_url: Optional[str] = 
             summarize_text_for_log(get_message_text(message)),
             exc,
         )
-        await handle_download_error(message)
+        await handle_download_error(message, error=exc)
     finally:
         if request_lease is not None:
             request_lease.finish()
@@ -168,7 +169,7 @@ async def process_pinterest_single_media(
     media = post.media_list[0]
     status_message: Optional[types.Message] = None
     if business_id is None:
-        status_message = await message.answer(bm.downloading_video_status(lang=user_lang))
+        status_message = await message.answer(bm.downloading_video_status(lang=user_lang, platform='Pinterest'))
 
     extension = "mp4"
     if media_kind == "photo":
@@ -183,7 +184,7 @@ async def process_pinterest_single_media(
     async def _edit_status(text: str) -> None:
         await safe_edit_text(status_message, text)
 
-    on_progress = make_status_text_progress_updater(f"Pinterest {media_kind}", _edit_status)
+    on_progress = make_status_text_progress_updater(_t('handlers.pinterest.process_pinterest_single_media.95b2cdb7', None, p0=media_kind), _edit_status)
     on_retry = make_retry_status_notifier(_edit_status, enabled=business_id is None)
 
     def _reply_markup():
@@ -216,14 +217,14 @@ async def process_pinterest_single_media(
     async def _send_cached(file_id: str):
         try:
             if media_kind == "video":
-                return await message.answer_video(
+                return await message.reply_video(
                     video=file_id,
                     allow_sending_without_reply=True,
                     caption=bm.captions(user_settings["captions"], post.description, bot_url),
                     reply_markup=_reply_markup(),
                     parse_mode="HTML",
                 )
-            return await message.answer_photo(
+            return await message.reply_photo(
                 photo=file_id,
                 allow_sending_without_reply=True,
                 caption=bm.captions(user_settings["captions"], post.description, bot_url),
@@ -235,9 +236,6 @@ async def process_pinterest_single_media(
 
     async def _send_downloaded(path: str):
         if media_kind == "video":
-            # build_video_send_kwargs returns (Telegram kwargs, thumbnail_path),
-            # NOT just the kwargs dict. Expanding the tuple with ** crashes
-            # after the download finishes, leaving the video unsent.
             video_kwargs, thumbnail_path = await build_video_send_kwargs(path)
             try:
                 return await message.answer_video(
@@ -249,11 +247,9 @@ async def process_pinterest_single_media(
                     **video_kwargs,
                 )
             finally:
-                # The thumbnail is generated alongside the downloaded video.
-                # Clean it up after the Telegram upload (including failures).
                 if thumbnail_path:
                     await remove_file(thumbnail_path)
-        return await message.answer_photo(
+        return await message.reply_photo(
             photo=FSInputFile(path),
             allow_sending_without_reply=True,
             caption=bm.captions(user_settings["captions"], post.description, bot_url),
@@ -284,7 +280,7 @@ async def process_pinterest_single_media(
         cache_key=cache_key,
         cache_file_type=media_kind,
         db_service=db,
-        upload_status_text=bm.uploading_status(lang=user_lang),
+        upload_status_text=bm.uploading_status(lang=user_lang, platform='Pinterest'),
         upload_action="upload_video" if media_kind == "video" else "upload_photo",
         update_status=_edit_status,
         send_chat_action=lambda action: send_chat_action_if_needed(bot, message.chat.id, action, business_id),
@@ -344,7 +340,7 @@ async def process_pinterest_media_group(
     user_lang = await db.get_language(message.from_user.id)
     status_message: Optional[types.Message] = None
     if business_id is None:
-        status_message = await message.answer(bm.downloading_video_status(lang=user_lang))
+        status_message = await message.answer(bm.downloading_video_status(lang=user_lang, platform='Pinterest'))
     await send_chat_action_if_needed(bot, message.chat.id, "upload_photo", business_id)
     request_id = f"pinterest_group:{message.chat.id}:{message.message_id}:{post.id}"
 
@@ -388,7 +384,7 @@ async def process_pinterest_media_group(
         metrics_label="pinterest_group",
         error_label="Pinterest",
         update_status=lambda text: safe_edit_text(status_message, text),
-        upload_status_text=bm.uploading_status(lang=user_lang),
+        upload_status_text=bm.uploading_status(lang=user_lang, platform='Pinterest'),
         send_entries=_send_entries,
         on_empty=lambda: handle_download_error(message, business_id=business_id),
         delete_status_message=lambda: safe_delete_message(status_message),

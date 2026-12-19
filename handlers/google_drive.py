@@ -1,4 +1,5 @@
 """Handle public Google Drive file links."""
+from i18n import t as _t
 import asyncio
 import re
 import tempfile
@@ -69,9 +70,7 @@ async def handle_google_drive(message: types.Message):
         ) or "pt"
 
         descricao = (
-            "Arquivo baixado do Google Drive"
-            if str(lang).lower().startswith("pt")
-            else "File downloaded from Google Drive"
+            _t('handlers.google_drive.handle_google_drive.7fa81ade', None)
         )
 
         caption = bm.captions(
@@ -89,7 +88,7 @@ async def handle_google_drive(message: types.Message):
 
         if cached_file_id:
             try:
-                await message.answer_document(
+                await message.reply_document(
                     allow_sending_without_reply=True,
                     document=cached_file_id,
                     caption=caption,
@@ -101,8 +100,8 @@ async def handle_google_drive(message: types.Message):
                 lease.mark_success()
                 return
 
-        status = await message.answer(
-            bm.downloading_file_status(lang),
+        status = await message.reply(
+            bm.downloading_file_status(lang, platform='Google Drive'),
             allow_sending_without_reply=True,
             parse_mode="HTML",
         )
@@ -117,11 +116,11 @@ async def handle_google_drive(message: types.Message):
                 )
 
                 await status.edit_text(
-                    bm.uploading_file_status(lang),
+                    bm.uploading_file_status(lang, platform='Google Drive'),
                     parse_mode="HTML",
                 )
 
-                sent = await message.answer_document(
+                sent = await message.reply_document(
                     FSInputFile(file),
                     allow_sending_without_reply=True,
                     caption=caption,
@@ -146,8 +145,7 @@ async def handle_google_drive(message: types.Message):
         if status is not None:
             try:
                 await status.edit_text(
-                    "❌ Não foi possível baixar ou enviar "
-                    "esse arquivo do Google Drive."
+                    _t('handlers.google_drive.handle_google_drive.3733e3f4', None)
                 )
             except Exception:
                 pass

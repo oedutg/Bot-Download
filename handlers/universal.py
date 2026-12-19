@@ -1,4 +1,7 @@
+from i18n import normalize_locale as _normalize_locale
+from i18n import t as _t
 import asyncio
+from urllib.parse import unquote, urlsplit
 import hashlib
 import json
 import os
@@ -7,15 +10,18 @@ import time
 from typing import Optional, Any
 
 from aiogram import F, Router, types
-from aiogram.enums import ChatAction, ParseMode
+from aiogram.enums import ChatAction, ChatType, ParseMode
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import FSInputFile, InputMediaPhoto, InputMediaVideo, URLInputFile, InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.types import InputMediaAudio, FSInputFile, InputMediaPhoto, InputMediaVideo, URLInputFile, InlineKeyboardMarkup, InlineKeyboardButton
 
 import keyboards as kb
 import messages as bm
 from app_context import bot, db, send_analytics
 from config import OUTPUT_DIR, MAX_FILE_SIZE, ADMIN_ID
 from handlers import commands as cmd_mod
+from handlers.linkedin import DIRECT_LINK_HINT, process_linkedin
+from services.links.linkedin import LINKEDIN_URL, LinkedInRedirectError
+from services.links.universal_guard import select_group_download_url
 from handlers.request_dedupe import claim_message_request
 from handlers.utils import (
     get_bot_avatar_thumbnail,
@@ -54,14 +60,6 @@ def _is_pt(lang: Optional[str]) -> bool:
     return code == "pt" or code.startswith("pt_") or code.startswith("pt-")
 
 
-def _make_progress_keyboard(post_id: str, lang: Optional[str] = "pt") -> InlineKeyboardMarkup:
-    text = "📊 Ver Progresso" if _is_pt(lang) else "📊 View Progress"
-    norm_lang = "pt" if _is_pt(lang) else "en"
-    return InlineKeyboardMarkup(
-        inline_keyboard=[[InlineKeyboardButton(text=text, callback_data=f"univprog:{post_id}:{norm_lang}")]]
-    )
-
-
 def _store_url_hash(url: str) -> str:
     short_hash = hashlib.md5(url.encode()).hexdigest()[:12]
     _URL_CACHE[short_hash] = url
@@ -93,14 +91,16 @@ def _cache_key(url_hash: str, media_kind: str) -> str:
     """Keep audio/document caches; refresh old previewless videos and albums."""
     # Telegram file_ids from older uploads preserve their original thumbnails.
     # A new namespace makes the first post-fix request rebuild the preview.
-    version = "v3" if media_kind in {"video", "album"} else "v2"
+    version = "v5" if media_kind in {"video", "album"} else "v2"
+    if media_kind == "photo" and LINKEDIN_URL.fullmatch(_get_url_from_hash(url_hash) or ""):
+        version = "v4"
     return build_media_cache_key(
         "universal", variant=f"{version}:{media_kind}:{url_hash}"
     )
 
 
 def _file_button_caption(lang: str | None) -> str:
-    return "📄 Arquivo como documento" if _is_pt(lang) else "📄 File as document"
+    return _t('handlers.universal._file_button_caption.a6c766e8', lang) if _is_pt(lang) else _t('handlers.universal._file_button_caption.093a2919', lang)
 
 
 def _universal_keyboard(
@@ -112,7 +112,7 @@ def _universal_keyboard(
         # Only the public source URL is shown; MP3/file callbacks stay off.
         return InlineKeyboardMarkup(inline_keyboard=[[
             InlineKeyboardButton(
-                text="🔗 Abrir no Facebook" if _is_pt(lang) else "🔗 Open Facebook",
+                text=_t('handlers.facebook._facebook_keyboard.b11161d2', lang) if _is_pt(lang) else _t('handlers.facebook._facebook_keyboard.73305390', lang),
                 url=url,
             ),
         ]])
@@ -137,7 +137,7 @@ async def _try_cached_universal(
         cached_document_id = await db.get_file_id(_cache_key(url_hash, "document"))
         if cached_document_id:
             try:
-                sent = await message.answer_document(
+                sent = await message.reply_document(
                     document=cached_document_id,
                     caption=caption or None, parse_mode=ParseMode.HTML,
                     disable_content_type_detection=True,
@@ -152,7 +152,7 @@ async def _try_cached_universal(
             except TelegramBadRequest:
                 logging.warning("Universal document cache ID rejected")
     else:
-        for kind in ("video", "photo"):
+        for kind in ("original_audio", "video", "photo"):
             cached_id = await db.get_file_id(_cache_key(url_hash, kind))
             if not cached_id:
                 continue
@@ -160,15 +160,21 @@ async def _try_cached_universal(
                 url, url_hash, settings, lang=lang, is_video=(kind == "video")
             )
             try:
-                if kind == "video":
-                    sent = await message.answer_video(
+                if kind == "original_audio":
+                    sent = await message.reply_audio(
+                        audio=cached_id, caption=caption or None, parse_mode=ParseMode.HTML,
+                        reply_markup=keyboard, allow_sending_without_reply=True,
+                    )
+                    valid = bool(sent and sent.audio)
+                elif kind == "video":
+                    sent = await message.reply_video(
                         video=cached_id, caption=caption or None,
                         parse_mode=ParseMode.HTML, supports_streaming=True,
                         reply_markup=keyboard, allow_sending_without_reply=True,
                     )
                     valid = bool(sent and sent.video)
                 else:
-                    sent = await message.answer_photo(
+                    sent = await message.reply_photo(
                         photo=cached_id, caption=caption or None,
                         parse_mode=ParseMode.HTML, reply_markup=keyboard,
                         allow_sending_without_reply=True,
@@ -199,7 +205,9 @@ async def _try_cached_universal(
             if not isinstance(file_id, str) or not file_id:
                 return False
             item_caption = (caption or None) if index == 0 else None
-            if kind == "video":
+            if kind == "audio":
+                album.append(InputMediaAudio(media=file_id, caption=item_caption, parse_mode=ParseMode.HTML))
+            elif kind == "video":
                 album.append(InputMediaVideo(
                     media=file_id, caption=item_caption, parse_mode=ParseMode.HTML,
                     supports_streaming=True,
@@ -210,7 +218,7 @@ async def _try_cached_universal(
                 ))
             else:
                 return False
-        sent_album = await message.answer_media_group(
+        sent_album = await message.reply_media_group(
             media=album, allow_sending_without_reply=True,
         )
         if sent_album:
@@ -223,6 +231,8 @@ async def _try_cached_universal(
 
 def _is_image_item(item) -> bool:
     item_type = getattr(item, "type", "") or ""
+    if item_type == "audio":
+        return False
     if item_type in {"photo", "image"}:
         return True
 
@@ -250,9 +260,9 @@ async def handle_universal_progress_callback(call: types.CallbackQuery):
 
     if not info:
         text = (
-            "⏳ Inicializando download ou preparando envio..."
+            _t('handlers.universal.handle_universal_progress_callback.d5ee793e', None)
             if is_portuguese
-            else "⏳ Initializing download or preparing upload..."
+            else _t('handlers.universal.handle_universal_progress_callback.513ba163', None)
         )
         await call.answer(text, show_alert=True)
         return
@@ -260,9 +270,9 @@ async def handle_universal_progress_callback(call: types.CallbackQuery):
     status = info.get("status")
     if status == "uploading":
         text = (
-            "🚀 Download finalizado! Enviando ao Telegram..."
+            _t('handlers.universal.handle_universal_progress_callback.af0e785d', None)
             if is_portuguese
-            else "🚀 Download complete! Sending to Telegram..."
+            else _t('handlers.universal.handle_universal_progress_callback.381e15c0', None)
         )
         await call.answer(text, show_alert=True)
         return
@@ -274,20 +284,19 @@ async def handle_universal_progress_callback(call: types.CallbackQuery):
 
     if is_portuguese:
         msg = (
-            f"📊 Progresso do Download:\n\n"
-            f"▸ Status: {percent}\n"
-            f"▸ Tamanho: {downloaded} / {total}\n"
-            f"▸ Velocidade: {speed}"
+            _t('handlers.facebook.facebook_progress_callback.e81bb164', None, p0=percent, p1=downloaded, p2=total, p3=speed)
         )
     else:
         msg = (
-            f"📊 Download Progress:\n\n"
-            f"▸ Status: {percent}\n"
-            f"▸ Size: {downloaded} / {total}\n"
-            f"▸ Speed: {speed}"
+            _t('handlers.universal.handle_universal_progress_callback.1c6b67f4', None, p0=percent, p1=downloaded, p2=total, p3=speed)
         )
 
     await call.answer(msg, show_alert=True)
+
+
+_linkedin_filter = (F.text.regexp(LINKEDIN_URL, mode="search") | F.caption.regexp(LINKEDIN_URL, mode="search")) & ~F.text.startswith("/")
+router.message.register(process_linkedin, _linkedin_filter)
+router.business_message.register(process_linkedin, _linkedin_filter)
 
 
 @router.message(
@@ -326,11 +335,19 @@ async def process_universal_link(
     ):
         return
 
-    request_url_match = re.search(_UNIVERSAL_LINK_REGEX, text or "")
-    if not request_url_match:
-        return
-
-    url = request_url_match.group(0).strip()
+    # Ordinary group posts must not trigger downloads of unrelated links
+    # (stores, channels, promotions, etc.). Private chats and delegated
+    # direct_url requests preserve the existing universal fallback.
+    if direct_url is None and message.chat.type in {ChatType.GROUP, ChatType.SUPERGROUP}:
+        url = select_group_download_url(text)
+        if url is None:
+            return
+    else:
+        request_url_match = re.search(_UNIVERSAL_LINK_REGEX, text or "")
+        if not request_url_match:
+            return
+        url = request_url_match.group(0).strip()
+    platform = "LinkedIn" if LINKEDIN_URL.fullmatch(url) else "Link"
     request_lease = await claim_message_request(message, service="universal", url=url)
     if request_lease is None:
         return
@@ -349,16 +366,14 @@ async def process_universal_link(
     post_id = hashlib.blake2s(progress_url.encode("utf-8"), digest_size=8).hexdigest()
 
     status_message: Optional[types.Message] = None
-    progress_kb = _make_progress_keyboard(post_id, lang=user_lang)
 
     if business_id is None:
         status_message = await message.answer(
-            bm.downloading_video_status(lang=user_lang),
-            reply_markup=progress_kb,
+            bm.downloading_video_status(lang=user_lang, platform=platform),
         )
 
-    initial_status_text = "Baixando..." if _is_pt(user_lang) else "Downloading..."
-    initial_speed_text = "Calculando..." if _is_pt(user_lang) else "Calculating..."
+    initial_status_text = _t('handlers.facebook._progress_update.8be1f22d', None) if _is_pt(user_lang) else _t('handlers.universal.process_universal_link.f976eb28', None)
+    initial_speed_text = _t('handlers.universal.process_universal_link.3381938f', None) if _is_pt(user_lang) else _t('handlers.universal.process_universal_link.d5ad0a70', None)
 
     UNIVERSAL_PROGRESS[post_id] = {
         "percent": "0%",
@@ -399,7 +414,7 @@ async def process_universal_link(
             await send_analytics(
                 user_id=message.from_user.id,
                 chat_type=message.chat.type,
-                action_name="universal",
+                action_name="linkedin" if platform == "LinkedIn" else "universal",
             )
         bot_url = await get_bot_url(bot)
 
@@ -441,7 +456,7 @@ async def process_universal_link(
             UNIVERSAL_PROGRESS[post_id]["status"] = "uploading"
 
         if status_message:
-            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang))
+            await safe_edit_text(status_message, bm.uploading_status(lang=user_lang, platform=platform))
 
         user_captions_mode = user_settings.get("captions", "on")
         caption = bm.captions(user_captions_mode, res.description, bot_url)
@@ -457,7 +472,7 @@ async def process_universal_link(
         is_first_image = _is_image_item(first_item) if first_item else False
         keyboard = _universal_keyboard(
             url, url_hash, user_settings, lang=user_lang,
-            is_video=not is_first_image,
+            is_video=first_item.type == "video" and not is_first_image,
         )
 
         for media_item in res.media_list:
@@ -483,7 +498,7 @@ async def process_universal_link(
             if as_document:
                 # A document is a new Telegram upload. A video/photo file_id
                 # cannot be converted into a document merely by reusing it.
-                sent_message = await message.answer_document(
+                sent_message = await message.reply_document(
                     document=source_file, caption=caption or None,
                     parse_mode=ParseMode.HTML,
                     disable_content_type_detection=True,
@@ -496,6 +511,17 @@ async def process_universal_link(
                         sent_message.document.file_id, "document",
                     )
                     logging.info("Universal cache stored: document")
+            elif item.type == "audio":
+                filename = os.path.basename(unquote(urlsplit(url).path))
+                title = item.title or (os.path.splitext(filename)[0] if os.path.splitext(filename)[1] else None)
+                sent_message = await message.reply_audio(
+                    audio=source_file, title=title, performer=item.performer,
+                    duration=item.duration or None, caption=caption or None,
+                    parse_mode=ParseMode.HTML, reply_markup=keyboard,
+                    allow_sending_without_reply=True,
+                )
+                if sent_message and sent_message.audio and not is_facebook:
+                    await db.add_file(_cache_key(url_hash, "original_audio"), sent_message.audio.file_id, "audio")
             elif not is_image and item.type == "video":
                 preview_path = (
                     item.thumb if item.thumb and os.path.isfile(item.thumb)
@@ -503,7 +529,7 @@ async def process_universal_link(
                 )
                 # Both Telegram fields matter: thumbnail for the file preview
                 # and cover for its in-chat presentation.
-                sent_message = await message.answer_video(
+                sent_message = await message.reply_video(
                     video=source_file,
                     allow_sending_without_reply=True,
                     thumbnail=(
@@ -529,7 +555,7 @@ async def process_universal_link(
                     )
                     logging.info("Universal cache stored: video")
             else:
-                sent_message = await message.answer_photo(
+                sent_message = await message.reply_photo(
                     photo=source_file,
                     allow_sending_without_reply=True,
                     caption=caption or None,
@@ -545,7 +571,8 @@ async def process_universal_link(
 
         else:
             media_group = []
-            for idx, item in enumerate(res.media_list[:10]):
+            items = res.media_list if platform == "LinkedIn" else res.media_list[:10]
+            for idx, item in enumerate(items):
                 is_local = os.path.exists(item.url)
                 if is_local:
                     local_files_to_clean.append(item.url)
@@ -554,7 +581,13 @@ async def process_universal_link(
 
                 item_caption = caption if idx == 0 else None
                 is_image = _is_image_item(item)
-                if not is_image and item.type == "video":
+                if item.type == "audio":
+                    media_group.append(InputMediaAudio(
+                        media=FSInputFile(item.url) if is_local else URLInputFile(item.url),
+                        title=item.title, performer=item.performer, duration=item.duration or None,
+                        caption=item_caption, parse_mode=ParseMode.HTML,
+                    ))
+                elif not is_image and item.type == "video":
                     file_input = (
                         FSInputFile(item.url) if is_local else URLInputFile(item.url)
                     )
@@ -587,14 +620,37 @@ async def process_universal_link(
                     )
 
             if media_group:
-                sent_album = await message.answer_media_group(
-                    media=media_group,
-                    allow_sending_without_reply=True,
+                sent_album = []
+                start = 0
+                mixed_audio = any(isinstance(m, InputMediaAudio) for m in media_group) and any(
+                    not isinstance(m, InputMediaAudio) for m in media_group
                 )
-                if sent_album and len(sent_album) == len(media_group):
+                while start < len(media_group):
+                    if mixed_audio:
+                        media = media_group[start]
+                        kind = media.type.value if hasattr(media.type, "value") else media.type
+                        send = getattr(message, f"reply_{kind}")
+                        attributes = ("caption", "parse_mode", "title", "performer", "duration",
+                                      "width", "height", "thumbnail", "supports_streaming")
+                        fields = {key: getattr(media, key) for key in attributes
+                                  if getattr(media, key, None) is not None}
+                        fields[kind] = media.media
+                        await send(**fields, allow_sending_without_reply=True)
+                        start += 1
+                        continue
+                    # Leave two items for the last group when eleven remain.
+                    size = 9 if len(media_group) - start == 11 else 10
+                    batch = media_group[start:start + size]
+                    sent_album.extend(await message.reply_media_group(
+                        media=batch, allow_sending_without_reply=True,
+                    ))
+                    start += len(batch)
+                if len(sent_album) == len(media_group) <= 10:
                     album_entries = []
                     for item in sent_album:
-                        if item.video:
+                        if item.audio:
+                            album_entries.append({"kind": "audio", "file_id": item.audio.file_id})
+                        elif item.video:
                             album_entries.append({
                                 "kind": "video", "file_id": item.video.file_id,
                             })
@@ -622,12 +678,19 @@ async def process_universal_link(
             request_lease.mark_success()
         await maybe_delete_user_message(message, user_settings.get("delete_message"))
 
+    except LinkedInRedirectError:
+        if status_message:
+            await safe_delete_message(status_message)
+        await handle_download_error(
+            message, text=DIRECT_LINK_HINT.get(_normalize_locale(user_lang), DIRECT_LINK_HINT["en"]),
+            business_id=business_id, skip_if_business=False,
+        )
     except Exception as exc:
         logging.exception("Error processing universal download: %s", exc)
         if status_message:
             await safe_delete_message(status_message)
         await react_to_message(message, "👎", business_id=business_id)
-        await handle_download_error(message, business_id=business_id)
+        await handle_download_error(message, error=exc, business_id=business_id)
     finally:
         if post_id and post_id in UNIVERSAL_PROGRESS:
             UNIVERSAL_PROGRESS.pop(post_id, None)
@@ -656,8 +719,8 @@ async def download_universal_doc_callback(call: types.CallbackQuery):
     # previously cached file_id. Facebook MP3 and file buttons are disabled.
     callback_url = _recover_callback_url(call.message, url_hash)
     if callback_url and _is_facebook_url(callback_url):
-        await call.message.answer(
-            "Este botão ainda não está disponível para o Facebook.",
+        await call.message.reply(
+            _t('handlers.universal.download_universal_doc_callback.65cf8cc5', None),
             allow_sending_without_reply=True,
         )
         return
@@ -670,7 +733,7 @@ async def download_universal_doc_callback(call: types.CallbackQuery):
 
     if cached_file_id:
         try:
-            sent = await call.message.answer_document(
+            sent = await call.message.reply_document(
                 document=cached_file_id,
                 allow_sending_without_reply=True,
                 caption=file_caption,
@@ -685,16 +748,16 @@ async def download_universal_doc_callback(call: types.CallbackQuery):
     original_url = _recover_callback_url(call.message, url_hash)
 
     if not original_url:
-        await call.message.answer(
-            "Envie o link novamente para baixar como arquivo."
+        await call.message.reply(
+            _t('handlers.universal.download_universal_doc_callback.007eec64', None)
             if _is_pt(user_lang) else
-            "Please send the link again to download it as a file.",
+            _t('handlers.universal.download_universal_doc_callback.cf90a75a', None),
             allow_sending_without_reply=True,
         )
         return
 
     status_message = await call.message.answer(
-        bm.downloading_video_status(lang=user_lang)
+        bm.downloading_video_status(lang=user_lang, platform='Link')
     )
     try:
         res = await download_universal_media(original_url)
@@ -710,7 +773,7 @@ async def download_universal_doc_callback(call: types.CallbackQuery):
             ) if is_local else URLInputFile(first_item.url)
         )
         try:
-            sent = await call.message.answer_document(
+            sent = await call.message.reply_document(
                 document=document,
                 allow_sending_without_reply=True,
                 caption=file_caption,
@@ -730,7 +793,7 @@ async def download_universal_doc_callback(call: types.CallbackQuery):
                 await remove_file(first_item.thumb)
     except Exception as exc:
         logging.error("Universal file button failed: %s", type(exc).__name__)
-        await handle_download_error(call.message, lang=user_lang)
+        await handle_download_error(call.message, error=exc, lang=user_lang)
     finally:
         await safe_delete_message(status_message)
 
@@ -748,8 +811,8 @@ async def download_universal_audio_callback(call: types.CallbackQuery):
     # previously cached file_id. Facebook MP3 and file buttons are disabled.
     callback_url = _recover_callback_url(call.message, url_hash)
     if callback_url and _is_facebook_url(callback_url):
-        await call.message.answer(
-            "Este botão ainda não está disponível para o Facebook.",
+        await call.message.reply(
+            _t('handlers.universal.download_universal_doc_callback.65cf8cc5', None),
             allow_sending_without_reply=True,
         )
         return
@@ -764,16 +827,16 @@ async def download_universal_audio_callback(call: types.CallbackQuery):
         cached_audio_id = await db.get_file_id(audio_cache_key)
 
     if not cached_audio_id and not original_url:
-        await call.message.answer(
-            "Envie o link novamente para baixar o MP3."
+        await call.message.reply(
+            _t('handlers.universal.download_universal_audio_callback.c542cf28', None)
             if _is_pt(user_lang) else
-            "Please send the link again to download MP3.",
+            _t('handlers.universal.download_universal_audio_callback.e56f6b1c', None),
             allow_sending_without_reply=True,
         )
         return
 
     status_message = await call.message.answer(
-        bm.downloading_audio_status(lang=user_lang)
+        bm.downloading_audio_status(lang=user_lang, platform='Link')
     )
     bot_url = await get_bot_url(bot)
     bot_avatar = await get_bot_avatar_thumbnail(bot)
@@ -781,14 +844,14 @@ async def download_universal_audio_callback(call: types.CallbackQuery):
     if cached_audio_id:
         try:
             await safe_edit_text(
-                status_message, bm.uploading_status(lang=user_lang)
+                status_message, bm.uploading_status(lang=user_lang, platform='Link')
             )
             await send_chat_action_if_needed(
                 bot, call.message.chat.id, "upload_audio",
                 call.message.business_connection_id,
             )
             sent_cached_audio = await send_audio_with_thumbnail(
-                call.message.answer_audio,
+                call.message.reply_audio,
                 audio=cached_audio_id,
                 caption=bm.captions(None, None, bot_url),
                 bot_avatar=bot_avatar,
@@ -803,10 +866,10 @@ async def download_universal_audio_callback(call: types.CallbackQuery):
             logging.warning("Universal cached audio ID rejected")
         if not original_url:
             await safe_delete_message(status_message)
-            await call.message.answer(
-                "Envie o link novamente para baixar o MP3."
+            await call.message.reply(
+                _t('handlers.universal.download_universal_audio_callback.c542cf28', None)
                 if _is_pt(user_lang) else
-                "Please send the link again to download MP3.",
+                _t('handlers.universal.download_universal_audio_callback.e56f6b1c', None),
                 allow_sending_without_reply=True,
             )
             return
@@ -840,21 +903,19 @@ async def download_universal_audio_callback(call: types.CallbackQuery):
             return
 
         if os.path.getsize(output_mp3_path) >= MAX_FILE_SIZE:
-            await call.message.answer(bm.audio_too_large(lang=user_lang), allow_sending_without_reply=True)
+            await call.message.reply(bm.audio_too_large(lang=user_lang), allow_sending_without_reply=True)
             await remove_file(output_mp3_path)
             await safe_delete_message(status_message)
             return
 
-        await safe_edit_text(status_message, bm.uploading_status(lang=user_lang))
+        await safe_edit_text(status_message, bm.uploading_status(lang=user_lang, platform='Link'))
         await send_chat_action_if_needed(bot, call.message.chat.id, "upload_audio", call.message.business_connection_id)
 
         sent_audio = await send_audio_with_thumbnail(
-            call.message.answer_audio,
+            call.message.reply_audio,
             audio=FSInputFile(output_mp3_path),
             title=res.description or (
-                "Áudio"
-                if not str(user_lang).lower().startswith("en")
-                else "Universal Audio"
+                _t('handlers.universal.download_universal_audio_callback.a98aa240', None)
             ),
             caption=bm.captions(None, None, bot_url),
             audio_path=output_mp3_path,
@@ -879,6 +940,6 @@ async def download_universal_audio_callback(call: types.CallbackQuery):
 
     except Exception as exc:
         logging.exception("Erro ao processar audio:univ: %s", exc)
-        await handle_download_error(call.message, lang=user_lang)
+        await handle_download_error(call.message, error=exc, lang=user_lang)
     finally:
         await safe_delete_message(status_message)

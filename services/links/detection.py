@@ -3,6 +3,9 @@ from __future__ import annotations
 import re
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+from services.links.linkedin import LINKEDIN_URL
+from services.links.audible import AUDIBLE_URL_REGEX
+
 
 _TRAILING_URL_PUNCTUATION = ".,;:!?)]}>\"'"
 
@@ -15,6 +18,9 @@ TWITCH_CLIP_URL = re.compile(
 
 
 _SERVICE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("twitch", TWITCH_CLIP_URL),
+    ("linkedin", LINKEDIN_URL),
+    ("audible", re.compile("(" + AUDIBLE_URL_REGEX + ")", re.IGNORECASE)),
     (
         "tiktok",
         re.compile(r"(https?://(www\.|vm\.|vt\.|vn\.)?tiktok\.com/\S+)", re.IGNORECASE),
@@ -28,7 +34,10 @@ _SERVICE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             re.IGNORECASE,
         ),
     ),
-    ("twitch", TWITCH_CLIP_URL),
+    (
+        "reddit",
+        re.compile(r"(https?://(?:[A-Za-z0-9-]+\.)*(?:reddit\.com|redd\.it)(?=[/?#\s<>\x27\"]|$)(?:/[^\s<>\x27\"]*)?)", re.IGNORECASE),
+    ),
     (
         "instagram",
         re.compile(r"(https?://(www\.)?instagram\.com/\S+)", re.IGNORECASE),
@@ -50,7 +59,7 @@ _SERVICE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "spotify",
         re.compile(
-            r"(https?://(?:(?:open|www)\.)?spotify\.com/(?:intl-[a-z]{2}/)?track/[A-Za-z0-9]+(?:\?\S*)?)",
+            r"(https?://(?:(?:open|www)\.)?spotify\.com/(?:intl-[a-z]{2}/)?(?:track|playlist|album)/[A-Za-z0-9]+(?:\?\S*)?)",
             re.IGNORECASE,
         ),
     ),
@@ -95,6 +104,10 @@ def canonicalize_supported_url(service: str, url: str) -> str:
             if key in {"v", "list", "t", "start"}:
                 keep.append((key, value))
         query = urlencode(keep)
+    elif service == "linkedin" and parsed.hostname == "lnkd.in":
+        query = parsed.query
+    elif service == "reddit" and parsed.hostname in {"i.redd.it", "v.redd.it", "preview.redd.it"}:
+        query = parsed.query
     elif service in {"soundcloud", "spotify"}:
         # Audio links keep meaningful path IDs/slugs; tracking lives in query/fragment.
         query = ""

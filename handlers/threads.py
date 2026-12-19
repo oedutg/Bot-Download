@@ -1,3 +1,4 @@
+from i18n import t as _t
 import asyncio
 import datetime
 import re
@@ -129,7 +130,7 @@ async def process_threads(message: types.Message, direct_url: Optional[str] = No
             summarize_text_for_log(get_message_text(message)),
             exc,
         )
-        await handle_download_error(message)
+        await handle_download_error(message, error=exc)
     finally:
         if request_lease is not None:
             request_lease.finish()
@@ -154,7 +155,7 @@ async def process_threads_text_post(
     user_settings: dict,
 ) -> bool:
     """Return the text itself when a Threads post has no downloadable media."""
-    sent = await message.answer(
+    sent = await message.reply(
         bm.captions("on", post.description, bot_url, limit=4096),
         allow_sending_without_reply=True,
         reply_markup=_threads_reply_markup(source_url, user_settings),
@@ -179,7 +180,7 @@ async def process_threads_single_media(
     media_kind = media.type
     status_message: Optional[types.Message] = None
     if business_id is None:
-        status_message = await message.answer(bm.downloading_video_status(lang=user_lang))
+        status_message = await message.answer(bm.downloading_video_status(lang=user_lang, platform='Threads'))
 
     timestamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
     extension = "mp4" if media_kind == "video" else "jpg"
@@ -189,7 +190,7 @@ async def process_threads_single_media(
     async def _edit_status(text: str) -> None:
         await safe_edit_text(status_message, text)
 
-    on_progress = make_status_text_progress_updater(f"Threads {media_kind}", _edit_status)
+    on_progress = make_status_text_progress_updater(_t('handlers.threads.process_threads_single_media.c6214697', None, p0=media_kind), _edit_status)
     on_retry = make_retry_status_notifier(_edit_status, enabled=business_id is None)
 
     async def _download_media() -> DownloadMetrics | None:
@@ -209,14 +210,14 @@ async def process_threads_single_media(
     async def _send_cached(file_id: str):
         try:
             if media_kind == "video":
-                return await message.answer_video(
+                return await message.reply_video(
                     video=file_id,
                     allow_sending_without_reply=True,
                     caption=bm.captions(user_settings["captions"], post.description, bot_url),
                     reply_markup=_threads_reply_markup(source_url, user_settings),
                     parse_mode="HTML",
                 )
-            return await message.answer_photo(
+            return await message.reply_photo(
                 photo=file_id,
                 allow_sending_without_reply=True,
                 caption=bm.captions(user_settings["captions"], post.description, bot_url),
@@ -228,20 +229,15 @@ async def process_threads_single_media(
 
     async def _send_downloaded(path: str):
         if media_kind == "video":
-            video_kwargs, thumbnail_path = await build_video_send_kwargs(path)
-            try:
-                return await message.answer_video(
-                    video=FSInputFile(path),
-                    allow_sending_without_reply=True,
-                    caption=bm.captions(user_settings["captions"], post.description, bot_url),
-                    reply_markup=_threads_reply_markup(source_url, user_settings),
-                    parse_mode="HTML",
-                    **video_kwargs,
-                )
-            finally:
-                if thumbnail_path:
-                    await remove_file(thumbnail_path)
-        return await message.answer_photo(
+            return await message.reply_video(
+                video=FSInputFile(path),
+                allow_sending_without_reply=True,
+                caption=bm.captions(user_settings["captions"], post.description, bot_url),
+                reply_markup=_threads_reply_markup(source_url, user_settings),
+                parse_mode="HTML",
+                **(await build_video_send_kwargs(path)),
+            )
+        return await message.reply_photo(
             photo=FSInputFile(path),
             allow_sending_without_reply=True,
             caption=bm.captions(user_settings["captions"], post.description, bot_url),
@@ -268,7 +264,7 @@ async def process_threads_single_media(
         cache_key=cache_key,
         cache_file_type=media_kind,
         db_service=db,
-        upload_status_text=bm.uploading_status(lang=user_lang),
+        upload_status_text=bm.uploading_status(lang=user_lang, platform='Threads'),
         upload_action="upload_video" if media_kind == "video" else "upload_photo",
         update_status=_edit_status,
         send_chat_action=lambda action: send_chat_action_if_needed(bot, message.chat.id, action, business_id),
@@ -302,7 +298,7 @@ async def process_threads_media_group(
     user_lang = await db.get_language(message.from_user.id)
     status_message: Optional[types.Message] = None
     if business_id is None:
-        status_message = await message.answer(bm.downloading_video_status(lang=user_lang))
+        status_message = await message.answer(bm.downloading_video_status(lang=user_lang, platform='Threads'))
     await send_chat_action_if_needed(bot, message.chat.id, "upload_photo", business_id)
     request_id = f"threads_group:{message.chat.id}:{message.message_id}:{post.id}"
 
@@ -338,7 +334,7 @@ async def process_threads_media_group(
         metrics_label="threads_group",
         error_label="Threads",
         update_status=lambda text: safe_edit_text(status_message, text),
-        upload_status_text=bm.uploading_status(lang=user_lang),
+        upload_status_text=bm.uploading_status(lang=user_lang, platform='Threads'),
         send_entries=_send_entries,
         on_empty=lambda: handle_download_error(message, business_id=business_id),
         delete_status_message=lambda: safe_delete_message(status_message),

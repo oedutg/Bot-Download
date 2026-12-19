@@ -1,8 +1,16 @@
 from aiogram import Router
-from . import user, bluesky, tiktok, youtube, spotify, admin, twitter, instagram, soundcloud, pinterest, threads, deezer, facebook, kwai, twitch, universal, music, guest, mediafire, mega, google_drive, xvideos, xvideos_actions, pornhub, eporner
+from . import audible, collections, user, tiktok, youtube, spotify, admin, twitter, instagram, soundcloud, pinterest, threads, deezer, facebook, kwai, reddit, universal, music, guest, mediafire, mega, google_drive, xvideos, xvideos_actions, pornhub, eporner
 
 router = Router(name=__name__)
+from . import bluesky
+
+from . import twitch
+
+from . import vk
+
 router.include_routers(
+    audible.router,
+    collections.router,
     user.router,
     tiktok.router,
     youtube.router,
@@ -24,8 +32,10 @@ router.include_routers(
     eporner.router,
     facebook.router,
     kwai.router,
+    reddit.router,
     bluesky.router,
     twitch.router,
+    vk.router,
     universal.router,
     guest.router,
 )
