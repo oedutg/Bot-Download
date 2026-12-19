@@ -116,7 +116,7 @@ async def test_should_skip_duplicate_business_message_detects_owner_and_caches()
 
     assert first is False
     assert second is True
-    bot.get_business_connection.assert_awaited_once_with("business-1")
+    bot.get_business_connection.assert_awaited_once_with(business_connection_id="business-1")
 
 
 @pytest.mark.asyncio
