@@ -56,13 +56,13 @@ def test_tiktok_direct_downloader_fails_fast_between_service_fallbacks(tmp_path)
     assert service._downloader.config.max_retries == 0
 
 
-def test_tiktok_ytdlp_download_options_do_not_retry_inside_service_attempt(tmp_path):
+def test_tiktok_ytdlp_download_options_use_bounded_retry(tmp_path):
     service = _make_service(tmp_path)
 
     options = service._build_ytdlp_download_options()
 
-    assert options["retries"] == 0
-    assert options["fragment_retries"] == 0
+    assert options["retries"] == 1
+    assert options["fragment_retries"] == 1
 
 
 def test_tiktok_ie_exposes_private_web_data_extractor():
@@ -322,7 +322,7 @@ async def test_download_video_submits_ytdlp_job(tmp_path, monkeypatch):
     )
 
     assert metrics == expected_metrics
-    assert direct_mock.await_count == 1
+    assert direct_mock.await_count == 0
     assert submit_mock.await_count == 1
     assert submit_mock.await_args.kwargs["source"] == "tiktok"
     assert submit_mock.await_args.kwargs["size_hint"] == 2048
@@ -334,7 +334,7 @@ async def test_download_video_submits_ytdlp_job(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_download_video_uses_direct_before_ytdlp(tmp_path, monkeypatch):
+async def test_download_video_uses_direct_after_ytdlp_failure(tmp_path, monkeypatch):
     service = _make_service(tmp_path)
     expected_metrics = DownloadMetrics(
         url="https://tikwm.com/video/media/play/123.mp4",
@@ -345,7 +345,7 @@ async def test_download_video_uses_direct_before_ytdlp(tmp_path, monkeypatch):
         resumed=False,
     )
     direct_download = AsyncMock(return_value=expected_metrics)
-    ytdlp_submit = AsyncMock(side_effect=AssertionError("yt-dlp should not run when direct download succeeds"))
+    ytdlp_submit = AsyncMock(side_effect=DownloadError("yt-dlp unavailable"))
     cobalt_mock = AsyncMock(return_value=None)
     monkeypatch.setattr(service, "_download_via_cobalt", cobalt_mock)
     monkeypatch.setattr(service._downloader, "download", direct_download)
@@ -372,10 +372,10 @@ async def test_download_video_uses_direct_before_ytdlp(tmp_path, monkeypatch):
     )
 
     assert metrics == expected_metrics
-    assert cobalt_mock.await_count == 1
+    assert cobalt_mock.await_count == 0
     assert direct_download.await_count == 1
-    assert ytdlp_submit.await_count == 0
-    assert direct_download.await_args.args[:2] == ("https://tikwm.com/video/media/play/123.mp4", "video.mp4")
+    assert ytdlp_submit.await_count == 1
+    assert direct_download.await_args.args[:2] == ("https://tikwm.com/video/media/hdplay/123.mp4", "video.mp4")
     assert direct_download.await_args.kwargs["user_id"] == 77
     assert direct_download.await_args.kwargs["chat_id"] == 88
     assert direct_download.await_args.kwargs["request_id"] == "req-1"
@@ -420,7 +420,7 @@ async def test_download_audio_submits_ytdlp_job(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_download_audio_uses_tikwm_music_before_ytdlp(tmp_path, monkeypatch):
+async def test_download_audio_uses_tikwm_music_after_video_fallback_fails(tmp_path, monkeypatch):
     service = _make_service(tmp_path)
     expected_metrics = DownloadMetrics(
         url="https://tikwm.com/video/music/123.mp3",
@@ -430,14 +430,19 @@ async def test_download_audio_uses_tikwm_music_before_ytdlp(tmp_path, monkeypatc
         used_multipart=False,
         resumed=False,
     )
-    direct_download = AsyncMock(return_value=expected_metrics)
-    ytdlp_submit = AsyncMock(side_effect=AssertionError("yt-dlp should not run when direct download succeeds"))
+    async def download_direct(url, filename, **kwargs):
+        if filename.endswith("_source.mp4"):
+            raise DownloadError("video unavailable")
+        return expected_metrics
+    direct_download = AsyncMock(side_effect=download_direct)
+    ytdlp_submit = AsyncMock(side_effect=DownloadError("yt-dlp unavailable"))
     monkeypatch.setattr(service._downloader, "download", direct_download)
     monkeypatch.setattr(service, "_submit_queued_ytdlp_download", ytdlp_submit)
 
     payload = {
         "data": {
             "music": "https://tikwm.com/video/music/123.mp3",
+            "play": "https://cdn.example.com/video.mp4",
             "music_info": {"play": "https://cdn.example.com/audio.m4a"},
             "audio_headers": {"Referer": "https://www.tiktok.com/@creator/video/123"},
             "webpage_url": "https://www.tiktok.com/@creator/video/123",
@@ -452,11 +457,11 @@ async def test_download_audio_uses_tikwm_music_before_ytdlp(tmp_path, monkeypatc
 
     assert metrics == expected_metrics
     assert direct_download.await_args.args[:2] == ("https://tikwm.com/video/music/123.mp3", "final.mp3")
-    assert ytdlp_submit.await_count == 0
+    assert ytdlp_submit.await_count == 1
 
 
 @pytest.mark.asyncio
-async def test_download_audio_alternates_direct_and_ytdlp_across_retry_cycles(tmp_path, monkeypatch):
+async def test_download_audio_exhausts_ytdlp_video_and_audio_fallbacks(tmp_path, monkeypatch):
     service = _make_service(tmp_path)
     call_order = []
     retry_calls = []
@@ -491,11 +496,8 @@ async def test_download_audio_alternates_direct_and_ytdlp_across_retry_cycles(tm
     )
 
     assert metrics is None
-    assert call_order == ["direct", "ytdlp", "direct", "ytdlp", "direct", "ytdlp"]
-    assert retry_calls == [
-        (1, 3, "yt-dlp unavailable"),
-        (2, 3, "yt-dlp unavailable"),
-    ]
+    assert call_order == ["ytdlp", "direct", "direct"]
+    assert retry_calls == []
 
 
 def test_download_video_with_ytdlp_sync_writes_output(tmp_path):
@@ -516,7 +518,7 @@ def test_download_video_with_ytdlp_sync_writes_output(tmp_path):
     assert Path(metrics.path).read_bytes() == b"video-bytes"
 
 
-def test_download_video_with_ytdlp_sync_prefers_progressive_formats_with_audio(tmp_path):
+def test_download_video_with_ytdlp_sync_prefers_best_video_and_audio(tmp_path):
     captured = {}
 
     def youtube_dl_factory(options):
@@ -532,8 +534,7 @@ def test_download_video_with_ytdlp_sync_prefers_progressive_formats_with_audio(t
     )
 
     format_selector = captured["options"]["format"]
-    assert "acodec!=none" in format_selector
-    assert "vcodec!=none" in format_selector
+    assert format_selector.endswith("/best")
     assert "bestvideo+bestaudio" in format_selector
     assert captured["options"]["merge_output_format"] == "mp4"
 
@@ -554,3 +555,45 @@ def test_download_audio_with_ytdlp_sync_writes_mp3_output(tmp_path):
     assert metrics.path == str(tmp_path / "audio.mp3")
     assert metrics.size == len(b"audio-bytes")
     assert Path(metrics.path).read_bytes() == b"audio-bytes"
+
+
+@pytest.mark.asyncio
+async def test_ytdlp_queue_executes_sync_download_and_preserves_metadata(tmp_path, monkeypatch):
+    from services.platforms import tiktok_download_mixin as mixin
+    service = _make_service(tmp_path)
+    async def submit(runner, **kwargs):
+        return await runner()
+    queue = SimpleNamespace(submit=AsyncMock(side_effect=submit))
+    monkeypatch.setattr(mixin, "get_download_queue", lambda: queue)
+    captured = []
+    def sync_download(progress):
+        captured.append(progress)
+        return "downloaded"
+    assert await service._submit_queued_ytdlp_download(
+        source="tiktok", size_hint=1024, user_id=1, chat_id=2,
+        request_id="req", on_queued=None, on_progress=None, on_retry=None,
+        sync_download=sync_download,
+    ) == "downloaded"
+    assert captured == [None]
+    assert queue.submit.await_args.kwargs == {
+        "priority": 10, "source": "tiktok", "user_id": 1,
+        "chat_id": 2, "request_id": "req", "on_queued": None,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queue_error, expected_error", [
+    ("rate", "DownloadRateLimitError"), ("busy", "DownloadQueueBusyError"),
+])
+async def test_ytdlp_queue_translates_queue_errors(tmp_path, monkeypatch, queue_error, expected_error):
+    from services.platforms import tiktok_download_mixin as mixin
+    service = _make_service(tmp_path)
+    error = mixin.QueueRateLimitError(2) if queue_error == "rate" else mixin.QueueBackpressureError(3)
+    queue = SimpleNamespace(submit=AsyncMock(side_effect=error))
+    monkeypatch.setattr(mixin, "get_download_queue", lambda: queue)
+    with pytest.raises(getattr(mixin, expected_error)):
+        await service._submit_queued_ytdlp_download(
+            source="tiktok", size_hint=0, user_id=1, chat_id=2,
+            request_id="req", on_queued=None, on_progress=None, on_retry=None,
+            sync_download=lambda callback: None,
+        )

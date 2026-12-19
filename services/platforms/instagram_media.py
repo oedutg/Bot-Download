@@ -84,7 +84,11 @@ class InstagramVideo:
 def get_instagram_preview_url(media: Optional[InstagramMedia]) -> Optional[str]:
     if not media:
         return None
-    return media.thumb or media.url
+    if media.thumb and media.thumb.startswith(("https://", "http://")):
+        return media.thumb
+    if media.type == "photo" and media.url.startswith(("https://", "http://")):
+        return media.url
+    return None
 
 
 

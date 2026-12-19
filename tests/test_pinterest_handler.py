@@ -153,7 +153,7 @@ async def test_inline_pinterest_query_returns_send_button(monkeypatch):
     assert len(results) == 1
     result = results[0]
     assert result.title == "Pinterest Video"
-    assert result.reply_markup.inline_keyboard[0][0].text == "Enviar vídeo inline"
+    assert result.reply_markup.inline_keyboard[0][0].text == "Send video inline"
     assert result.thumbnail_url == pinterest.get_inline_service_icon("pinterest")
     token = result.id.removeprefix("pinterest_inline:")
     request = get_inline_video_request(token)
@@ -237,8 +237,12 @@ async def test_pinterest_media_group_uses_cached_file_ids(monkeypatch):
 
     assert pinterest.pinterest_service.download_media.await_count == 0
     assert message.answer_media_group.await_count == 1
-    assert message.answer_media_group.await_args.kwargs["reply_to_message_id"] == 20
-    assert message.answer_video.await_args.kwargs["video"] == "cached-video-id"
+    assert "reply_to_message_id" not in message.answer_media_group.await_args.kwargs
+    group = message.answer_media_group.await_args.kwargs["media"]
+    assert len(group) == 2
+    assert group[0].caption and not group[1].caption
+    assert group[1].media == "cached-video-id"
+    message.answer_video.assert_not_awaited()
     assert message.reply_video.await_count == 0
 
 
@@ -286,9 +290,12 @@ async def test_pinterest_media_group_replies_only_on_first_sent_message(monkeypa
         None,
     )
 
-    assert message.answer_media_group.await_args.kwargs["reply_to_message_id"] == 20
-    assert "reply_to_message_id" not in message.answer_video.await_args.kwargs
-    assert message.answer_video.await_args.kwargs["video"].path == "/tmp/2.mp4"
+    assert "reply_to_message_id" not in message.answer_media_group.await_args.kwargs
+    group = message.answer_media_group.await_args.kwargs["media"]
+    assert len(group) == 2
+    assert group[0].caption and not group[1].caption
+    assert group[1].media.path == "/tmp/2.mp4"
+    message.answer_video.assert_not_awaited()
     assert message.reply_video.await_count == 0
     assert message.reply_photo.await_count == 0
 
@@ -371,7 +378,7 @@ async def test_inline_pinterest_query_returns_send_button_for_single_photo(monke
     assert len(results) == 1
     result = results[0]
     assert result.title == "Pinterest Photo"
-    assert result.reply_markup.inline_keyboard[0][0].text == "Enviar foto inline"
+    assert result.reply_markup.inline_keyboard[0][0].text == "Send photo inline"
     assert result.thumbnail_url == "https://cdn.example.com/photo.jpg"
 
 

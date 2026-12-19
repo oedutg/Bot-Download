@@ -168,7 +168,7 @@ async def handle_tiktok_inline_query(
                     ),
                     preview_url=first_photo,
                     preview_file_id=preview_file_id,
-                    thumbnail_url=first_photo,
+                    thumbnail_url=(info.cover if info and info.cover else first_photo),
                     lang=user_lang,
                 )
             )

@@ -1,635 +1,211 @@
-import os
+import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from aiohttp.client_exceptions import ClientResponseError
 
 from handlers import twitter, twitter_inline
+from handlers.deps import HandlerDependencies
 from services.inline.album_links import get_inline_album_request
-from utils.download_manager import DownloadMetrics
+from services.inline.video_requests import create_inline_video_request
+from services.platforms import twitter_media as service
+
+URL = "https://x.com/user/status/123456"
+SETTINGS = {"captions": "on", "delete_message": "off", "info_buttons": "off",
+            "url_button": "off", "audio_button": "off"}
 
 
-class DummyResponse:
-    def __init__(self, *, url=None, status_code=200, text=""):
-        self.url = url
-        self.status_code = status_code
-        self._text = text
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise ClientResponseError(
-                request_info=SimpleNamespace(real_url=self.url or "https://example.com"),
-                history=(),
-                status=self.status_code,
-                message=f"status {self.status_code}",
-                headers=None,
-            )
-
-    async def text(self):
-        return self._text
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, exc_type, exc, tb):
-        return False
+def item(kind, url, thumb=None):
+    return service.TwitterMediaItem(url=url, type=kind, thumb=thumb)
 
 
-class DummySession:
-    def __init__(self, handler):
-        self._handler = handler
+def result(*items):
+    return service.TwitterMediaResult("123456", "caption", "author", 1, 2, 3, list(items))
 
-    def get(self, *args, **kwargs):
-        return self._handler(*args, **kwargs)
+
+@pytest.mark.parametrize("url,expected", [(URL, "123456"), ("https://twitter.com/user/status/7?x=1", "7"), ("https://t.co/abc123", None), ("not a link", None)])
+def test_extract_tweet_id(url, expected):
+    assert service._extract_tweet_id(url) == expected
 
 
 @pytest.mark.asyncio
-async def test_extract_tweet_ids_expands_short_links(monkeypatch):
-    def fake_get(url, allow_redirects=True, timeout=5):
-        return DummyResponse(url="https://twitter.com/user/status/1234567890")
-
-    monkeypatch.setattr(twitter, "get_http_session", AsyncMock(return_value=DummySession(fake_get)))
-    result = await twitter.extract_tweet_ids_async("Check this https://t.co/abc123")
-    assert result == ["1234567890"]
-
-
-@pytest.mark.asyncio
-async def test_extract_tweet_ids_none(monkeypatch):
-    monkeypatch.setattr(twitter, "get_http_session", AsyncMock(return_value=DummySession(lambda *a, **k: DummyResponse())))
-    assert await twitter.extract_tweet_ids_async("No twitter links here") is None
-
-
-@pytest.mark.asyncio
-async def test_scrape_media_success(monkeypatch):
-    sample_json = {"tweetURL": "https://twitter.com/user/status/1"}
-    monkeypatch.setattr(
-        twitter,
-        "get_http_session",
-        AsyncMock(return_value=DummySession(lambda url, timeout=None: DummyResponse(text=twitter.json.dumps(sample_json)))),
-    )
-    result = await twitter.scrape_media_async("1")
-    assert result == sample_json
-
-
-@pytest.mark.asyncio
-async def test_collect_media_files_downloads_to_output_dir(monkeypatch, tmp_path):
-    monkeypatch.setattr(twitter, "OUTPUT_DIR", str(tmp_path))
-    twitter.twitter_downloader.output_dir = str(tmp_path)
-
-    async def fake_download(url, filename, **_kwargs):
-        path = tmp_path / filename
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"data")
-        return DownloadMetrics(
-            url=url,
-            path=str(path),
-            size=path.stat().st_size,
-            elapsed=0.01,
-            used_multipart=False,
-            resumed=False,
-        )
-
-    monkeypatch.setattr(twitter.twitter_downloader, "download", fake_download)
-
-    tweet_media = {
-        "tweetURL": "https://x.com/user/status/42",
-        "media_extended": [
-            {"type": "image", "url": "https://cdn.example.com/1.jpg"},
-            {"type": "video", "url": "https://cdn.example.com/2.mp4"},
-        ]
-    }
-
-    photos, videos = await twitter._collect_media_files("42", tweet_media)
-
-    assert len(photos) == 1
-    assert len(videos) == 1
-    assert os.path.exists(photos[0])
-    assert os.path.exists(videos[0])
+@pytest.mark.parametrize("media_payload", [
+    {"all": [{"type": "photo", "url": "https://cdn.invalid/a.jpg"}, {"type": "video", "url": "https://cdn.invalid/b.mp4"}]},
+    {"photos": [{"type": "photo", "url": "https://cdn.invalid/a.jpg"}], "videos": [{"type": "video", "url": "https://cdn.invalid/b.mp4"}]},
+])
+async def test_fxtwitter_downloads_all_media_into_request_directory(monkeypatch, tmp_path, media_payload):
+    response = AsyncMock()
+    response.status = 200
+    response.json.return_value = {"tweet": {"text": "caption", "media": media_payload}}
+    request = AsyncMock()
+    request.__aenter__.return_value = response
+    session = Mock()
+    session.get.return_value = request
+    client = AsyncMock()
+    client.__aenter__.return_value = session
+    monkeypatch.setattr(service.aiohttp, "ClientSession", Mock(return_value=client))
+    async def spawn(*args, **kwargs):
+        assert args[0] == "curl"
+        Path(args[-1]).write_bytes(b"media")
+        return SimpleNamespace(communicate=AsyncMock(return_value=(b"", b"")), returncode=0)
+    monkeypatch.setattr(service.asyncio, "create_subprocess_exec", AsyncMock(side_effect=spawn))
+    monkeypatch.setattr(service, "_get_video_metadata", AsyncMock(return_value={"width": 720, "height": 1280, "duration": 10}))
+    monkeypatch.setattr(service, "_generate_thumbnail", AsyncMock(return_value=None))
+    output = await service.download_twitter_media(URL, str(tmp_path))
+    assert {i.type for i in output.media_list} == {"photo", "video"}
+    assert all(Path(i.url).parent == tmp_path and Path(i.url).read_bytes() == b"media" for i in output.media_list)
+    assert output.description == "caption"
 
 
 @pytest.mark.asyncio
-async def test_reply_media_uses_cached_file_id_for_single_video(monkeypatch):
-    status_message = SimpleNamespace(delete=AsyncMock())
-    message = SimpleNamespace(
-        from_user=SimpleNamespace(id=42),
-        chat=SimpleNamespace(id=99, type="private"),
-        message_id=7,
-        answer=AsyncMock(return_value=status_message),
-        reply_video=AsyncMock(return_value=SimpleNamespace(video=SimpleNamespace(file_id="sent-file-id"))),
-        reply_photo=AsyncMock(),
-        answer_media_group=AsyncMock(),
-        reply=AsyncMock(),
-    )
-    tweet_media = {
-        "tweetURL": "https://x.com/user/status/123",
-        "text": "caption",
-        "likes": 1,
-        "replies": 2,
-        "retweets": 3,
-        "media_extended": [{"type": "video", "url": "https://cdn.example.com/video.mp4"}],
-    }
-
-    monkeypatch.setattr(twitter, "send_analytics", AsyncMock())
-    monkeypatch.setattr(twitter.db, "get_file_id", AsyncMock(return_value="cached-file-id"))
-    monkeypatch.setattr(twitter.db, "add_file", AsyncMock())
-    monkeypatch.setattr(twitter.twitter_downloader, "download", AsyncMock())
-    monkeypatch.setattr(twitter, "safe_delete_message", AsyncMock())
-    monkeypatch.setattr(twitter, "safe_edit_text", AsyncMock(return_value=True))
-    monkeypatch.setattr(twitter, "maybe_delete_user_message", AsyncMock())
-
-    delivered = await twitter.reply_media(
-        message,
-        "123",
-        tweet_media,
-        "https://t.me/maxloadbot",
-        None,
-        {"delete_message": "off", "info_buttons": "off", "url_button": "off", "audio_button": "off"},
-    )
-
-    assert delivered is True
-    assert twitter.twitter_downloader.download.await_count == 0
-    assert message.reply_video.await_args.kwargs["video"] == "cached-file-id"
+async def test_short_link_is_passed_to_ytdlp_fallback(monkeypatch, tmp_path):
+    monkeypatch.setattr(service, "_fetch_fxtwitter_data", AsyncMock(return_value=None))
+    monkeypatch.setattr(service, "firefox_cookie_args", lambda *a: [])
+    spawn = AsyncMock(return_value=SimpleNamespace(communicate=AsyncMock(return_value=(b"", b"")), returncode=1))
+    monkeypatch.setattr(service.asyncio, "create_subprocess_exec", spawn)
+    assert await service.download_twitter_media("https://t.co/abc123", str(tmp_path)) is None
+    assert spawn.await_args.args[-1] == "https://t.co/abc123"
 
 
-@pytest.mark.asyncio
-async def test_reply_media_returns_false_when_flow_fails(monkeypatch, tmp_path):
-    monkeypatch.setattr(twitter, "OUTPUT_DIR", str(tmp_path))
-    status_message = SimpleNamespace(delete=AsyncMock())
-    message = SimpleNamespace(
-        from_user=SimpleNamespace(id=42),
-        chat=SimpleNamespace(id=99, type="private"),
-        message_id=7,
-        answer=AsyncMock(return_value=status_message),
-        reply=AsyncMock(),
-    )
-    tweet_media = {
-        "tweetURL": "https://x.com/user/status/123",
-        "text": "caption",
-        "likes": 1,
-        "replies": 2,
-        "retweets": 3,
-    }
-
-    monkeypatch.setattr(twitter, "send_analytics", AsyncMock())
-    monkeypatch.setattr(twitter, "_collect_media_entries", AsyncMock(side_effect=RuntimeError("boom")))
-    monkeypatch.setattr(twitter, "safe_delete_message", AsyncMock())
-    monkeypatch.setattr(twitter, "react_to_message", AsyncMock())
-
-    delivered = await twitter.reply_media(
-        message,
-        "123",
-        tweet_media,
-        "https://t.me/maxloadbot",
-        None,
-        {"delete_message": "off", "info_buttons": "off", "url_button": "off", "audio_button": "off"},
-    )
-
-    assert delivered is False
-    message.reply.assert_awaited_with(twitter.bm.something_went_wrong())
-
-
-@pytest.mark.asyncio
-async def test_reply_media_uses_request_unique_download_dir(monkeypatch, tmp_path):
-    monkeypatch.setattr(twitter, "OUTPUT_DIR", str(tmp_path))
-    status_message = SimpleNamespace(delete=AsyncMock())
-    message = SimpleNamespace(
-        from_user=SimpleNamespace(id=42),
-        chat=SimpleNamespace(id=99, type="private"),
-        message_id=7,
-        answer=AsyncMock(return_value=status_message),
-        reply=AsyncMock(),
-    )
-    tweet_media = {
-        "tweetURL": "https://x.com/user/status/123",
-        "text": "caption",
-        "likes": 1,
-        "replies": 2,
-        "retweets": 3,
-    }
-
-    monkeypatch.setattr(twitter, "send_analytics", AsyncMock())
-    collect_entries = AsyncMock(return_value=[])
-    monkeypatch.setattr(twitter, "_collect_media_entries", collect_entries)
-    monkeypatch.setattr(twitter, "safe_delete_message", AsyncMock())
-
-    delivered = await twitter.reply_media(
-        message,
-        "123",
-        tweet_media,
-        "https://t.me/maxloadbot",
-        None,
-        {"delete_message": "off", "info_buttons": "off", "url_button": "off", "audio_button": "off"},
-    )
-
-    assert delivered is True
-    assert collect_entries.await_args.kwargs["download_dir_name"] == "123_99_7"
-
-
-@pytest.mark.asyncio
-async def test_collect_media_entries_supports_custom_download_dir(monkeypatch, tmp_path):
-    monkeypatch.setattr(twitter, "OUTPUT_DIR", str(tmp_path))
-    twitter.twitter_downloader.output_dir = str(tmp_path)
-
-    async def fake_download(url, filename, **_kwargs):
-        path = tmp_path / filename
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"video")
-        return DownloadMetrics(
-            url=url,
-            path=str(path),
-            size=path.stat().st_size,
-            elapsed=0.01,
-            used_multipart=False,
-            resumed=False,
-        )
-
-    monkeypatch.setattr(twitter.db, "get_file_id", AsyncMock(return_value=None))
-    monkeypatch.setattr(twitter.twitter_downloader, "download", AsyncMock(side_effect=fake_download))
-
-    entries = await twitter._collect_media_entries(
-        "42",
-        {
-            "tweetURL": "https://x.com/user/status/42",
-            "media_extended": [{"type": "video", "url": "https://cdn.example.com/2.mp4"}],
-        },
-        download_dir_name="42_99_7",
-    )
-
-    assert len(entries) == 1
-    assert entries[0]["path"] == str(tmp_path / "42_99_7" / "2.mp4")
-    monkeypatch.setattr(twitter, "OUTPUT_DIR", str(tmp_path))
-    twitter.twitter_downloader.output_dir = str(tmp_path)
-    get_file_id = AsyncMock(side_effect=["cached-photo-id", None])
-
-    async def fake_download(url, filename, **_kwargs):
-        path = tmp_path / filename
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"video")
-        return DownloadMetrics(
-            url=url,
-            path=str(path),
-            size=path.stat().st_size,
-            elapsed=0.01,
-            used_multipart=False,
-            resumed=False,
-        )
-
-    monkeypatch.setattr(twitter.db, "get_file_id", get_file_id)
-    monkeypatch.setattr(twitter.twitter_downloader, "download", AsyncMock(side_effect=fake_download))
-
-    entries = await twitter._collect_media_entries(
-        "42",
-        {
-            "tweetURL": "https://x.com/user/status/42",
-            "media_extended": [
-                {"type": "image", "url": "https://cdn.example.com/1.jpg"},
-                {"type": "video", "url": "https://cdn.example.com/2.mp4"},
-            ],
-        },
-    )
-
-    assert [entry["kind"] for entry in entries] == ["photo", "video"]
-    assert entries[0]["file_id"] == "cached-photo-id"
-    assert entries[1]["path"] is not None
-    assert twitter.twitter_downloader.download.await_count == 1
-
-
-@pytest.mark.asyncio
-async def test_send_tweet_media_entries_replies_only_on_first_sent_message(monkeypatch):
-    message = SimpleNamespace(
-        message_id=7,
-        answer_media_group=AsyncMock(return_value=[SimpleNamespace(photo=[SimpleNamespace(file_id="sent-photo-id")])]),
-        answer_photo=AsyncMock(return_value=SimpleNamespace(photo=[SimpleNamespace(file_id="sent-last-photo-id")])),
-        reply_photo=AsyncMock(),
-        answer_video=AsyncMock(),
-        reply_video=AsyncMock(),
-    )
-    entries = [
-        {
-            "kind": "photo",
-            "cached": True,
-            "file_id": "cached-photo-id",
-            "path": None,
-            "cache_key": "https://x.com/user/status/1#item:0:photo",
-        },
-        {
-            "kind": "photo",
-            "cached": True,
-            "file_id": "cached-last-photo-id",
-            "path": None,
-            "cache_key": "https://x.com/user/status/1#item:1:photo",
-        },
-    ]
-
-    monkeypatch.setattr(twitter.db, "add_file", AsyncMock())
-
-    await twitter._send_tweet_media_entries(message, entries, "caption", None)
-
-    assert message.answer_media_group.await_args.kwargs["reply_to_message_id"] == 7
-    assert message.answer_photo.await_args.kwargs["photo"] == "cached-last-photo-id"
-    assert message.reply_photo.await_count == 0
-
-
-@pytest.mark.asyncio
-async def test_inline_twitter_query_returns_album_deeplink_for_multi_video_post(monkeypatch):
-    settings = {
-        "captions": "on",
-        "delete_message": "off",
-        "info_buttons": "on",
-        "url_button": "on",
-        "audio_button": "on",
-    }
-    query = SimpleNamespace(
-        from_user=SimpleNamespace(id=42),
-        chat_type="inline",
-        query="https://x.com/user/status/123456",
-        answer=AsyncMock(),
-    )
-    tweet_media = {
-        "tweetURL": "https://x.com/user/status/123456",
-        "text": "multi video tweet",
-        "media_extended": [
-            {"type": "video", "url": "https://cdn.example.com/1.mp4"},
-            {"type": "video", "url": "https://cdn.example.com/2.mp4"},
-        ],
-    }
-
-    monkeypatch.setattr(twitter, "send_analytics", AsyncMock())
-    monkeypatch.setattr(twitter.db, "user_settings", AsyncMock(return_value=settings))
+@pytest.fixture
+def message(monkeypatch, tmp_path):
+    lease = Mock()
+    monkeypatch.setattr(twitter, "claim_message_request", AsyncMock(return_value=lease))
+    monkeypatch.setattr(twitter, "should_skip_duplicate_business_message", AsyncMock(return_value=False))
+    for key in ("react_to_message", "safe_edit_text", "safe_delete_message", "maybe_delete_user_message", "handle_download_error"):
+        monkeypatch.setattr(twitter, key, AsyncMock())
+    monkeypatch.setattr(twitter, "load_user_settings", AsyncMock(return_value=SETTINGS))
     monkeypatch.setattr(twitter, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
-    monkeypatch.setattr(twitter, "_get_tweet_context", AsyncMock(return_value=("123456", tweet_media)))
+    monkeypatch.setattr(twitter.db, "get_language", AsyncMock(return_value="en"))
+    monkeypatch.setattr(twitter, "OUTPUT_DIR", str(tmp_path))
+    monkeypatch.setattr(twitter.asyncio, "sleep", AsyncMock())
+    msg = SimpleNamespace(from_user=SimpleNamespace(id=1), chat=SimpleNamespace(id=10, type="private"),
+                           message_id=20, text=URL, caption=None, reply=AsyncMock(),
+                           reply_photo=AsyncMock(), reply_video=AsyncMock(), reply_media_group=AsyncMock())
+    return msg, lease
 
-    await twitter.inline_twitter_query(query)
 
-    results = query.answer.await_args.args[0]
-    assert len(results) == 1
-    result = results[0]
-    assert result.title == twitter.bm.inline_album_title("Twitter")
-    assert result.thumbnail_url == twitter.get_inline_service_icon("twitter")
-    deep_link = result.reply_markup.inline_keyboard[0][0].url
-    token = deep_link.split("?start=album_", 1)[1]
+@pytest.mark.asyncio
+async def test_reply_media_uses_cached_file_id_for_single_video(monkeypatch, message):
+    msg, lease = message
+    monkeypatch.setattr(twitter.db, "get_file_id", AsyncMock(return_value=json.dumps({
+        "kind": "video", "file_id": "cached-video-id", "description": "caption"})))
+    download = AsyncMock()
+    monkeypatch.setattr(twitter, "download_twitter_media", download)
+    msg.reply_video.return_value = SimpleNamespace(video=SimpleNamespace(file_id="cached-video-id"))
+    await twitter.handle_twitter_message(msg)
+    download.assert_not_awaited()
+    assert msg.reply_video.await_args.kwargs["video"] == "cached-video-id"
+    lease.mark_success.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_reply_media_reports_failure_and_releases_lease(monkeypatch, message):
+    msg, lease = message
+    monkeypatch.setattr(twitter, "download_twitter_media", AsyncMock(side_effect=RuntimeError("boom")))
+    await twitter.handle_twitter_message(msg)
+    twitter.handle_download_error.assert_awaited_once()
+    lease.mark_success.assert_not_called()
+    lease.finish.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_reply_media_uses_unique_directory_and_cleans_it(monkeypatch, message, tmp_path):
+    msg, lease = message
+    paths = []
+    async def download(url, output_dir):
+        directory = Path(output_dir)
+        paths.append(directory)
+        path = directory / "video.mp4"
+        path.write_bytes(b"media")
+        return result(item("video", str(path)))
+    monkeypatch.setattr(twitter, "download_twitter_media", AsyncMock(side_effect=download))
+    msg.reply_video.return_value = SimpleNamespace(video=SimpleNamespace(file_id="sent"))
+    await twitter.handle_twitter_message(msg)
+    await twitter.handle_twitter_message(msg)
+    assert len(set(paths)) == 2 and all(p.parent == tmp_path and not p.exists() for p in paths)
+    assert lease.mark_success.call_count == 2
+    assert twitter.db.add_file.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count,batches", [(2, [2]), (11, [9, 2])])
+async def test_twitter_media_groups_preserve_order_and_caption(monkeypatch, message, count, batches):
+    msg, lease = message
+    photos = [item("photo", f"https://cdn.invalid/{i}.jpg") for i in range(count)]
+    monkeypatch.setattr(twitter, "download_twitter_media", AsyncMock(return_value=result(*photos)))
+    await twitter.handle_twitter_message(msg)
+    groups = [call.kwargs["media"] for call in msg.reply_media_group.await_args_list]
+    assert [len(group) for group in groups] == batches
+    assert sum(bool(i.caption) for group in groups for i in group) == 1
+    assert [i.media.url for group in groups for i in group] == [i.url for i in photos]
+    lease.mark_success.assert_called_once()
+
+
+@pytest.fixture
+def deps():
+    return HandlerDependencies(bot=SimpleNamespace(), db=SimpleNamespace(
+        get_language=AsyncMock(return_value="en"), user_settings=AsyncMock(return_value=SETTINGS),
+        get_file_id=AsyncMock(return_value="cached-photo-id"), add_file=AsyncMock()), send_analytics=AsyncMock())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("items,expected_preview", [
+    ([item("video", "https://cdn.invalid/a.mp4"), item("video", "https://cdn.invalid/b.mp4")], None),
+    ([item("video", "https://cdn.invalid/a.mp4", "https://cdn.invalid/a.jpg"), item("photo", "https://cdn.invalid/b.jpg")], "https://cdn.invalid/a.jpg"),
+    ([item("photo", "https://cdn.invalid/a.jpg"), item("photo", "https://cdn.invalid/b.jpg")], "https://cdn.invalid/a.jpg"),
+])
+async def test_inline_twitter_album_preview_and_deeplink(monkeypatch, deps, items, expected_preview):
+    query = SimpleNamespace(from_user=SimpleNamespace(id=42), chat_type="inline", query=URL, answer=AsyncMock())
+    monkeypatch.setattr(twitter_inline, "download_twitter_media", AsyncMock(return_value=result(*items)))
+    answer = AsyncMock()
+    await twitter_inline.handle_twitter_inline_query(query, deps=deps, twitter_link_regex=twitter._TWITTER_LINK_REGEX,
+        channel_id=None, get_bot_url_fn=AsyncMock(return_value="https://t.me/maxloadbot"), safe_answer_inline_query_fn=answer)
+    inline_result = answer.await_args.args[1][0]
+    assert inline_result.thumbnail_url == (expected_preview or twitter_inline.get_inline_service_icon("twitter"))
+    token = inline_result.reply_markup.inline_keyboard[0][0].url.split("?start=album_")[1]
     request = get_inline_album_request(token)
-    assert request is not None
-    assert request.service == "twitter"
-    assert request.url == "https://x.com/user/status/123456"
+    assert request.service == "twitter" and request.url == URL
 
 
 @pytest.mark.asyncio
-async def test_inline_twitter_query_prefers_media_thumbnail(monkeypatch):
-    settings = {
-        "captions": "on",
-        "delete_message": "off",
-        "info_buttons": "on",
-        "url_button": "on",
-        "audio_button": "on",
-    }
-    query = SimpleNamespace(
-        from_user=SimpleNamespace(id=42),
-        chat_type="inline",
-        query="https://x.com/user/status/999",
-        answer=AsyncMock(),
-    )
-    tweet_media = {
-        "tweetURL": "https://x.com/user/status/999",
-        "text": "video tweet",
-        "media_extended": [
-            {"type": "video", "url": "https://cdn.example.com/1.mp4", "thumbnail_url": "https://cdn.example.com/1.jpg"},
-        ],
-    }
-
-    monkeypatch.setattr(twitter, "send_analytics", AsyncMock())
-    monkeypatch.setattr(twitter.db, "user_settings", AsyncMock(return_value=settings))
-    monkeypatch.setattr(twitter, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
-    monkeypatch.setattr(twitter, "_get_tweet_context", AsyncMock(return_value=("999", tweet_media)))
-
-    await twitter.inline_twitter_query(query)
-
-    results = query.answer.await_args.args[0]
-    assert len(results) == 1
-    assert results[0].thumbnail_url == "https://cdn.example.com/1.jpg"
+@pytest.mark.parametrize("kind,thumb", [("video", "https://cdn.invalid/a.jpg"), ("photo", None)])
+async def test_inline_twitter_single_media_skips_album_request(monkeypatch, deps, kind, thumb):
+    query = SimpleNamespace(from_user=SimpleNamespace(id=42), chat_type="inline", query=URL, answer=AsyncMock())
+    url = "https://cdn.invalid/a.jpg" if kind == "photo" else "https://cdn.invalid/a.mp4"
+    monkeypatch.setattr(twitter_inline, "download_twitter_media", AsyncMock(return_value=result(item(kind, url, thumb))))
+    album = Mock()
+    monkeypatch.setattr(twitter_inline, "create_inline_album_request", album)
+    answer = AsyncMock()
+    await twitter_inline.handle_twitter_inline_query(query, deps=deps, twitter_link_regex=twitter._TWITTER_LINK_REGEX,
+        channel_id=None, get_bot_url_fn=AsyncMock(return_value="https://t.me/maxloadbot"), safe_answer_inline_query_fn=answer)
+    inline_result = answer.await_args.args[1][0]
+    assert inline_result.id.startswith("twitter_inline:")
+    assert inline_result.thumbnail_url == (thumb or url)
+    album.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_inline_twitter_query_single_media_skips_album_request(monkeypatch):
-    settings = {
-        "captions": "on",
-        "delete_message": "off",
-        "info_buttons": "on",
-        "url_button": "on",
-        "audio_button": "on",
-    }
-    query = SimpleNamespace(
-        from_user=SimpleNamespace(id=42),
-        chat_type="inline",
-        query="https://x.com/user/status/321",
-        answer=AsyncMock(),
-    )
-    tweet_media = {
-        "tweetURL": "https://x.com/user/status/321",
-        "text": "single video tweet",
-        "media_extended": [
-            {"type": "video", "url": "https://cdn.example.com/1.mp4", "thumbnail_url": "https://cdn.example.com/1.jpg"},
-        ],
-    }
-
-    monkeypatch.setattr(twitter, "send_analytics", AsyncMock())
-    monkeypatch.setattr(twitter.db, "user_settings", AsyncMock(return_value=settings))
-    monkeypatch.setattr(twitter, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
-    monkeypatch.setattr(twitter, "_get_tweet_context", AsyncMock(return_value=("321", tweet_media)))
-    create_album_request = Mock(return_value="unused-token")
-    monkeypatch.setattr(twitter_inline, "create_inline_album_request", create_album_request)
-
-    await twitter.inline_twitter_query(query)
-
-    results = query.answer.await_args.args[0]
-    assert len(results) == 1
-    assert results[0].id.startswith("twitter_inline:")
-    create_album_request.assert_not_called()
+@pytest.mark.parametrize("payload", [None, result()])
+async def test_inline_twitter_offers_open_in_bot_without_downloaded_media(monkeypatch, deps, payload):
+    query = SimpleNamespace(from_user=SimpleNamespace(id=42), chat_type="inline", query=URL, answer=AsyncMock())
+    monkeypatch.setattr(twitter_inline, "download_twitter_media", AsyncMock(return_value=payload))
+    answer = AsyncMock()
+    await twitter_inline.handle_twitter_inline_query(query, deps=deps, twitter_link_regex=twitter._TWITTER_LINK_REGEX,
+        channel_id=None, get_bot_url_fn=AsyncMock(return_value="https://t.me/maxloadbot"), safe_answer_inline_query_fn=answer)
+    inline_result = answer.await_args.args[1][0]
+    assert "X / Twitter Post" == inline_result.title
+    assert "?start=album_" in inline_result.reply_markup.inline_keyboard[0][0].url
 
 
 @pytest.mark.asyncio
-async def test_chosen_inline_twitter_result_edits_cached_inline_photo(monkeypatch):
-    settings = {
-        "captions": "on",
-        "delete_message": "off",
-        "info_buttons": "on",
-        "url_button": "on",
-        "audio_button": "on",
-    }
-    token = twitter.create_inline_video_request(
-        "twitter",
-        "https://x.com/user/status/999",
-        42,
-        settings,
-    )
-    result = SimpleNamespace(
-        result_id=f"twitter_inline:{token}",
-        inline_message_id="inline-twitter-photo",
-        from_user=SimpleNamespace(full_name="Inline User"),
-    )
-    tweet_media = {
-        "tweetURL": "https://x.com/user/status/999",
-        "text": "photo tweet",
-        "likes": 1,
-        "replies": 2,
-        "retweets": 3,
-        "media_extended": [
-            {"type": "image", "url": "https://cdn.example.com/1.jpg", "thumbnail_url": "https://cdn.example.com/1.jpg"},
-        ],
-    }
-
-    monkeypatch.setattr(twitter, "_get_tweet_context", AsyncMock(return_value=("999", tweet_media)))
-    monkeypatch.setattr(twitter.db, "get_file_id", AsyncMock(return_value="cached-photo-id"))
-    monkeypatch.setattr(twitter, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
-    monkeypatch.setattr(twitter, "safe_edit_inline_text", AsyncMock(return_value=True))
-    monkeypatch.setattr(twitter, "safe_edit_inline_media", AsyncMock(return_value=True))
-
-    await twitter.chosen_inline_twitter_result(result)
-
-    media = twitter.safe_edit_inline_media.await_args.args[2]
-    assert media.media == "cached-photo-id"
-
-
-@pytest.mark.asyncio
-async def test_inline_twitter_query_returns_open_in_bot_when_context_missing(monkeypatch):
-    settings = {
-        "captions": "on",
-        "delete_message": "off",
-        "info_buttons": "on",
-        "url_button": "on",
-        "audio_button": "on",
-    }
-    query = SimpleNamespace(
-        from_user=SimpleNamespace(id=42),
-        chat_type="inline",
-        query="https://x.com/user/status/404",
-        answer=AsyncMock(),
-    )
-
-    monkeypatch.setattr(twitter, "send_analytics", AsyncMock())
-    monkeypatch.setattr(twitter.db, "user_settings", AsyncMock(return_value=settings))
-    monkeypatch.setattr(twitter, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
-    monkeypatch.setattr(twitter, "_get_tweet_context", AsyncMock(return_value=None))
-
-    await twitter.inline_twitter_query(query)
-
-    results = query.answer.await_args.args[0]
-    assert len(results) == 1
-    result = results[0]
-    assert result.title == "X / Twitter Post"
-    assert "?start=album_" in result.reply_markup.inline_keyboard[0][0].url
-
-
-@pytest.mark.asyncio
-async def test_inline_twitter_query_returns_open_in_bot_when_media_list_empty(monkeypatch):
-    settings = {
-        "captions": "on",
-        "delete_message": "off",
-        "info_buttons": "on",
-        "url_button": "on",
-        "audio_button": "on",
-    }
-    query = SimpleNamespace(
-        from_user=SimpleNamespace(id=42),
-        chat_type="inline",
-        query="https://x.com/user/status/777",
-        answer=AsyncMock(),
-    )
-    tweet_media = {
-        "tweetURL": "https://x.com/user/status/777",
-        "text": "no structured media list",
-        "media_extended": [],
-    }
-
-    monkeypatch.setattr(twitter, "send_analytics", AsyncMock())
-    monkeypatch.setattr(twitter.db, "user_settings", AsyncMock(return_value=settings))
-    monkeypatch.setattr(twitter, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
-    monkeypatch.setattr(twitter, "_get_tweet_context", AsyncMock(return_value=("777", tweet_media)))
-
-    await twitter.inline_twitter_query(query)
-
-    results = query.answer.await_args.args[0]
-    assert len(results) == 1
-    result = results[0]
-    assert result.title == "X / Twitter Post"
-    assert "?start=album_" in result.reply_markup.inline_keyboard[0][0].url
-
-
-@pytest.mark.asyncio
-async def test_inline_twitter_query_supports_multi_photo_mediaurls_payload(monkeypatch):
-    settings = {
-        "captions": "on",
-        "delete_message": "off",
-        "info_buttons": "on",
-        "url_button": "on",
-        "audio_button": "on",
-    }
-    query = SimpleNamespace(
-        from_user=SimpleNamespace(id=42),
-        chat_type="inline",
-        query="https://x.com/user/status/888",
-        answer=AsyncMock(),
-    )
-    tweet_media = {
-        "tweetURL": "https://x.com/user/status/888",
-        "text": "photo thread",
-        "mediaURLs": [
-            "https://cdn.example.com/1.jpg",
-            "https://cdn.example.com/2.jpg",
-        ],
-    }
-
-    monkeypatch.setattr(twitter, "send_analytics", AsyncMock())
-    monkeypatch.setattr(twitter, "CHANNEL_ID", None)
-    monkeypatch.setattr(twitter.db, "user_settings", AsyncMock(return_value=settings))
-    monkeypatch.setattr(twitter, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
-    monkeypatch.setattr(twitter, "_get_tweet_context", AsyncMock(return_value=("888", tweet_media)))
-
-    await twitter.inline_twitter_query(query)
-
-    results = query.answer.await_args.args[0]
-    assert len(results) == 1
-    result = results[0]
-    assert result.title == twitter.bm.inline_album_title("Twitter")
-    assert result.photo_url == "https://cdn.example.com/1.jpg"
-    assert result.thumbnail_url == "https://cdn.example.com/1.jpg"
-
-
-@pytest.mark.asyncio
-async def test_inline_twitter_query_uses_first_media_preview_for_mixed_album(monkeypatch):
-    settings = {
-        "captions": "on",
-        "delete_message": "off",
-        "info_buttons": "on",
-        "url_button": "on",
-        "audio_button": "on",
-    }
-    query = SimpleNamespace(
-        from_user=SimpleNamespace(id=42),
-        chat_type="inline",
-        query="https://x.com/user/status/555",
-        answer=AsyncMock(),
-    )
-    tweet_media = {
-        "tweetURL": "https://x.com/user/status/555",
-        "text": "mixed media tweet",
-        "media_extended": [
-            {"type": "video", "url": "https://cdn.example.com/1.mp4", "thumbnail_url": "https://cdn.example.com/1.jpg"},
-            {"type": "image", "url": "https://cdn.example.com/2.jpg", "thumbnail_url": "https://cdn.example.com/2.jpg"},
-        ],
-    }
-
-    monkeypatch.setattr(twitter, "send_analytics", AsyncMock())
-    monkeypatch.setattr(twitter.db, "user_settings", AsyncMock(return_value=settings))
-    monkeypatch.setattr(twitter, "get_bot_url", AsyncMock(return_value="https://t.me/maxloadbot"))
-    monkeypatch.setattr(twitter, "_get_tweet_context", AsyncMock(return_value=("555", tweet_media)))
-
-    await twitter.inline_twitter_query(query)
-
-    results = query.answer.await_args.args[0]
-    assert len(results) == 1
-    result = results[0]
-    assert result.photo_url == "https://cdn.example.com/1.jpg"
-    assert result.thumbnail_url == "https://cdn.example.com/1.jpg"
-    assert result.caption == twitter.bm.captions(settings["captions"], tweet_media["text"], "https://t.me/maxloadbot")
+async def test_chosen_inline_twitter_result_edits_cached_photo(monkeypatch, deps):
+    token = create_inline_video_request("twitter", URL, 42, SETTINGS)
+    monkeypatch.setattr(twitter_inline, "download_twitter_media", AsyncMock(return_value=result(item("photo", "https://cdn.invalid/photo.jpg"))))
+    edit = AsyncMock(return_value=True)
+    await twitter_inline.send_inline_twitter_media(token=token, inline_message_id="inline-photo", actor_name="User",
+        actor_user_id=42, request_event_id="event", duplicate_handler="chosen", deps=deps, channel_id=None,
+        max_file_size=100000, get_bot_url_fn=AsyncMock(return_value="https://t.me/maxloadbot"),
+        safe_edit_inline_media_fn=edit, safe_edit_inline_text_fn=AsyncMock(return_value=True))
+    assert edit.await_args.args[2].media == "cached-photo-id"

@@ -5,6 +5,7 @@ import os
 from typing import Any, Optional
 
 from services.logger import logger as logging
+from services.download.queue import get_download_queue, QueueRateLimitError, QueueBackpressureError
 from services.platforms.tiktok_common import _safe_int, get_video_id_from_url
 from services.platforms.ytdlp_helpers import (
     mp3_extract_postprocessors,
@@ -91,6 +92,30 @@ class TikTokDownloadMixin:
             loop.call_soon_threadsafe(_runner)
 
         return _schedule
+
+    async def _submit_queued_ytdlp_download(
+        self, *, source, size_hint, user_id, chat_id, request_id,
+        on_queued, on_progress, on_retry, sync_download,
+    ) -> DownloadMetrics:
+        bridge = self._build_progress_bridge(asyncio.get_running_loop(), on_progress)
+
+        async def runner():
+            return await asyncio.to_thread(sync_download, bridge)
+
+        try:
+            return await get_download_queue().submit(
+                runner,
+                priority=self._resolve_priority(size_hint),
+                source=source,
+                user_id=user_id,
+                chat_id=chat_id,
+                request_id=request_id,
+                on_queued=on_queued,
+            )
+        except QueueRateLimitError as exc:
+            raise DownloadRateLimitError(exc.retry_after) from exc
+        except QueueBackpressureError as exc:
+            raise DownloadQueueBusyError(exc.position) from exc
 
     def _notify_progress(
         self,

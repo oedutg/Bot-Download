@@ -368,7 +368,7 @@ async def ensure_album_preview_file_id(
     try:
         sent = await deps.bot.send_photo(
             chat_id=channel_id,
-            photo=photo_url,
+            photo=FSInputFile(photo_url) if os.path.isfile(photo_url) else photo_url,
             caption=_t('services.inline.send_flow.ensure_album_preview_file_id.6776f7f2', None, p0=service_name),
         )
         if sent.photo:
