@@ -5,6 +5,8 @@ from . import bluesky, twitch, vk
 
 router = Router(name=__name__)
 
+from . import xnxx, xhamster
+
 router.include_routers(
     audible.router,
     collections.router,
@@ -33,6 +35,8 @@ router.include_routers(
     bluesky.router,
     twitch.router,
     vk.router,
+    xnxx.router,
+    xhamster.router,
     universal.router,
     guest.router,
 )

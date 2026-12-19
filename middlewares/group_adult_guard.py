@@ -8,7 +8,7 @@ import re
 from urllib.parse import urlsplit
 
 DOMAINS = ("xvideos.com", "xvideos.red", "xvideos-cdn.com",
-           "pornhub.com", "eporner.com", "xnxx.com")
+           "pornhub.com", "eporner.com", "xnxx.com", "xhamster.com")
 URLS = re.compile(
     r"https?://[^\s<>\"']+|(?<![\w.@/-])(?:[a-z0-9-]+\.)*(?:"
     + "|".join(map(re.escape, DOMAINS))
