@@ -718,10 +718,16 @@ async def _translate_text_chunk(
         stderr=asyncio.subprocess.PIPE,
     )
 
-    stdout, stderr = await asyncio.wait_for(
-        proc.communicate(),
-        timeout=_TRAD_TIMEOUT_SECONDS,
-    )
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            proc.communicate(),
+            timeout=_TRAD_TIMEOUT_SECONDS,
+        )
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        if proc.returncode is None:
+            proc.kill()
+            await proc.communicate()
+        raise
 
     stderr_text = stderr.decode(
         "utf-8",
