@@ -3,7 +3,7 @@ import itertools
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import messages as bm
 import pytest
@@ -41,7 +41,7 @@ async def test_maybe_delete_user_message_handles_error(monkeypatch):
     result = await utils.maybe_delete_user_message(message, "on")
 
     assert result is False
-    message.answer.assert_awaited_once_with(bm.delete_permission_warning())
+    message.answer.assert_awaited_once_with(bm.delete_permission_warning(lang="pt"))
 
 
 @pytest.mark.asyncio
@@ -92,6 +92,7 @@ async def test_get_bot_url_and_id_share_identity_fetch(monkeypatch):
 @pytest.mark.asyncio
 async def test_should_skip_duplicate_business_message_detects_owner_and_caches():
     telegram_ui_utils._business_owner_user_cache.clear()
+    telegram_ui_utils._business_message_dedup_cache.clear()
     bot = SimpleNamespace(
         get_business_connection=AsyncMock(
             return_value=SimpleNamespace(user=SimpleNamespace(id=42))
@@ -121,6 +122,7 @@ async def test_should_skip_duplicate_business_message_detects_owner_and_caches()
 @pytest.mark.asyncio
 async def test_should_skip_duplicate_business_message_keeps_customer_messages():
     telegram_ui_utils._business_owner_user_cache.clear()
+    telegram_ui_utils._business_message_dedup_cache.clear()
     bot = SimpleNamespace(
         get_business_connection=AsyncMock(
             return_value=SimpleNamespace(user=SimpleNamespace(id=42))
@@ -283,7 +285,7 @@ async def test_handle_download_backpressure_error_uses_custom_too_large_text():
         too_large_text=bm.audio_too_large(),
     )
 
-    message.reply.assert_awaited_once_with(bm.audio_too_large())
+    message.reply.assert_awaited_once_with(bm.audio_too_large(), allow_sending_without_reply=True)
 
 
 @pytest.mark.asyncio
@@ -369,13 +371,14 @@ async def test_react_to_message_handles_errors(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_send_with_reaction_invokes_reply(monkeypatch):
+async def test_send_with_reaction_invokes_standalone_answer(monkeypatch):
     mock_react = AsyncMock()
     monkeypatch.setattr(telegram_ui_utils, "react_to_message", mock_react)
-    message = SimpleNamespace(reply=AsyncMock())
+    message = SimpleNamespace(answer=AsyncMock(), reply=AsyncMock())
 
     await utils._send_with_reaction(
-        message, "hello", emoji="fire", business_id=7, skip_if_business=False
+        message, "hello", emoji="fire", business_id=7, skip_if_business=False,
+        method="reply", reply_to_message_id=123,
     )
 
     mock_react.assert_awaited_once_with(
@@ -384,7 +387,8 @@ async def test_send_with_reaction_invokes_reply(monkeypatch):
         business_id=7,
         skip_if_business=False,
     )
-    message.reply.assert_awaited_once_with("hello")
+    message.answer.assert_awaited_once_with("hello")
+    message.reply.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -397,23 +401,29 @@ async def test_send_with_reaction_requires_method():
 async def test_handle_download_error_uses_default_text(monkeypatch):
     mock_send = AsyncMock()
     monkeypatch.setattr(telegram_ui_utils, "_send_with_reaction", mock_send)
-    monkeypatch.setattr(telegram_ui_utils.bm, "something_went_wrong", lambda: "oops")
+    caption = Mock(return_value="oops")
+    monkeypatch.setattr(telegram_ui_utils.bm, "download_failure_message", caption)
 
-    message = SimpleNamespace()
+    message = SimpleNamespace(text="https://youtu.be/example")
 
-    await utils.handle_download_error(message)
+    await utils.handle_download_error(message, reason="timeout", lang="en")
 
+    assert caption.call_args.args[0] == "timeout"
+    assert caption.call_args.kwargs["platform"] == "YouTube"
+    assert caption.call_args.kwargs["lang"] == "en"
+    assert len(caption.call_args.kwargs["reference"]) == 8
     await_args = mock_send.await_args
     assert await_args.args[0] is message
     assert await_args.args[1] == "oops"
     assert await_args.kwargs["emoji"] == "👎"
+    assert await_args.kwargs["parse_mode"] == "HTML"
 
 
 @pytest.mark.asyncio
 async def test_handle_video_too_large_uses_predefined_text(monkeypatch):
     mock_send = AsyncMock()
     monkeypatch.setattr(telegram_ui_utils, "_send_with_reaction", mock_send)
-    monkeypatch.setattr(telegram_ui_utils.bm, "video_too_large", lambda: "too big")
+    monkeypatch.setattr(telegram_ui_utils.bm, "video_too_large", lambda *, lang: "too big")
 
     message = SimpleNamespace()
 
@@ -546,7 +556,7 @@ async def test_make_retry_status_notifier_respects_threshold(monkeypatch):
     monkeypatch.setattr(
         telegram_ui_utils.bm,
         "retrying_again_status",
-        lambda attempt, total: f"retry {attempt}/{total}",
+        lambda attempt, total, *, lang: f"retry {attempt}/{total}",
     )
     notifier = utils.make_retry_status_notifier(update_text)
 
