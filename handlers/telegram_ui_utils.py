@@ -42,7 +42,7 @@ _business_message_dedup_maxsize = 4096
 
 def get_message_text(message: types.Message) -> str:
     """Return the message text or caption, falling back to empty string."""
-    return message.text or message.caption or ""
+    return getattr(message, "text", None) or getattr(message, "caption", None) or ""
 
 
 async def get_business_owner_user_id(bot: Bot, business_id: str) -> int | None:
@@ -169,7 +169,7 @@ async def _send_with_reaction(
     emoji: Optional[str] = None,
     business_id: Optional[int] = None,
     skip_if_business: bool = True,
-    method: str = "reply",
+    method: str = "answer",
     **kwargs: Any,
 ) -> None:
     if emoji:
@@ -181,8 +181,9 @@ async def _send_with_reaction(
         )
 
     # Mensagens Efemeras Nativas (Bot API 10.2)
-    is_group = message.chat and message.chat.type in ["group", "supergroup"]
-    user_id = message.from_user.id if message.from_user else None
+    chat = getattr(message, "chat", None)
+    is_group = getattr(chat, "type", None) in {"group", "supergroup"}
+    user_id = getattr(getattr(message, "from_user", None), "id", None)
 
     if is_group and user_id and not business_id:
         try:
@@ -193,9 +194,6 @@ async def _send_with_reaction(
                     "text": text,
                     "receiver_user_id": user_id,
                     "parse_mode": kwargs.get("parse_mode", "HTML"),
-                    "reply_parameters": {
-                        "message_id": message.message_id
-                    }
                 }
                 res = await client.post(
                     f"https://api.telegram.org/bot{bot_token}/sendMessage",
@@ -204,14 +202,17 @@ async def _send_with_reaction(
                 data = res.json()
                 if data.get("ok"):
                     return
-                else:
-                    print("[EFÊMERO API RESPOSTA]:", data)
+                logging.warning("Ephemeral send failed: status=%s", res.status_code)
         except Exception as exc:
-            print("[EFÊMERO EXCEÇÃO]:", exc)
+            # Never log HTTP exceptions that may contain the bot-token URL.
+            logging.warning("Ephemeral send failed: error=%s", type(exc).__name__)
 
-    responder = getattr(message, method, None)
+    safe_method = method.replace("reply", "answer", 1) if method.startswith("reply") else method
+    kwargs.pop("reply_parameters", None)
+    kwargs.pop("reply_to_message_id", None)
+    responder = getattr(message, safe_method, None)
     if not responder:
-        raise AttributeError(f"Message object has no method '{method}'")
+        raise AttributeError(f"Message object has no method '{safe_method}'")
 
     try:
         await responder(text, **kwargs)
@@ -237,7 +238,7 @@ async def handle_download_error(
     emoji: str = "👎",
     business_id: Optional[int] = None,
     skip_if_business: bool = True,
-    method: str = "reply",
+    method: str = "answer",
     lang: Optional[str] = None,
     error: Exception | None = None,
     reason: str | None = None,
@@ -276,7 +277,7 @@ async def handle_video_too_large(
     *,
     business_id: Optional[int] = None,
     skip_if_business: bool = True,
-    method: str = "reply",
+    method: str = "answer",
     lang: Optional[str] = None,
     **kwargs: Any,
 ) -> None:

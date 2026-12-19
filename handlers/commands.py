@@ -958,15 +958,10 @@ async def translate_command(message: types.Message):
             target_language,
         )
 
-        stderr_text = ""
-
         if not translated:
             logging.warning(
-                "Translation returned no text: "
-                "target=%s returncode=%s stderr=%s",
+                "Translation returned no text: target=%s",
                 target_language,
-                proc.returncode,
-                stderr_text[:300],
             )
 
             await message.reply(

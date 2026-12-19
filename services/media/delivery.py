@@ -392,6 +392,7 @@ async def send_cached_media_entries(
         for offset in range(0, len(entries), 10):
             batch = entries[offset:offset + 10]
             video_kwargs_by_index: dict[int, dict[str, Any]] = {}
+            thumbnail_paths: list[str] = []
             if not as_document:
                 video_indexes = [
                     index
@@ -408,53 +409,58 @@ async def send_cached_media_entries(
                         for res in results
                     ]
                     video_kwargs_by_index = dict(zip(video_indexes, kwargs_list))
+                    thumbnail_paths = [res[1] for res in results if isinstance(res, (tuple, list)) and res[1]]
 
-            media_group = MediaGroupBuilder()
-            for index, entry in enumerate(batch):
-                media_kind = str(entry[kind_key])
-                media_ref = resolve_media_input(
-                    entry,
-                    file_id_key=file_id_key,
-                    path_key=path_key,
-                    url_key=url_key,
-                )
-                
-                # Coloca a legenda no primeiro item do primeiro lote
-                item_caption = caption if (offset == 0 and index == 0) else None
-
-                if as_document:
-                    media_group.add_document(media=media_ref, caption=item_caption, parse_mode=parse_mode or "HTML")
-                elif media_kind == "video":
-                    v_kwargs = video_kwargs_by_index.get(index, {})
-                    media_group.add_video(
-                        media=media_ref,
-                        caption=item_caption,
-                        parse_mode=parse_mode or "HTML",
-                        **v_kwargs,
+            try:
+                media_group = MediaGroupBuilder()
+                for index, entry in enumerate(batch):
+                    media_kind = str(entry[kind_key])
+                    media_ref = resolve_media_input(
+                        entry,
+                        file_id_key=file_id_key,
+                        path_key=path_key,
+                        url_key=url_key,
                     )
-                else:
-                    media_group.add_photo(media=media_ref, caption=item_caption, parse_mode=parse_mode or "HTML")
 
-            send_kwargs = {"media": media_group.build()}
-            if offset == 0:
-                send_kwargs["reply_to_message_id"] = message.message_id
+                    # Coloca a legenda no primeiro item do primeiro lote
+                    item_caption = caption if (offset == 0 and index == 0) else None
 
-            sent_group = await message.answer_media_group(**send_kwargs)
-            last_sent_message = sent_group[-1] if sent_group else None
+                    if as_document:
+                        media_group.add_document(media=media_ref, caption=item_caption, parse_mode=parse_mode or "HTML")
+                    elif media_kind == "video":
+                        v_kwargs = video_kwargs_by_index.get(index, {})
+                        media_group.add_video(
+                            media=media_ref,
+                            caption=item_caption,
+                            parse_mode=parse_mode or "HTML",
+                            **v_kwargs,
+                        )
+                    else:
+                        media_group.add_photo(media=media_ref, caption=item_caption, parse_mode=parse_mode or "HTML")
 
-            await asyncio.gather(*(
-                _cache_sent_entry(
-                    db_service,
-                    entry,
-                    sent_msg,
-                    kind_key=kind_key,
-                    cache_key_key=cache_key_key,
-                    cached_key=cached_key,
-                )
-                for sent_msg, entry in zip(sent_group, batch)
-            ))
+                # Standalone group send: the original link may already have
+                # been removed by an anti-spam moderation bot.
+                send_kwargs = {"media": media_group.build()}
+                sent_group = await message.answer_media_group(**send_kwargs)
+                last_sent_message = sent_group[-1] if sent_group else None
 
-
+                await asyncio.gather(*(
+                    _cache_sent_entry(
+                        db_service,
+                        entry,
+                        sent_msg,
+                        kind_key=kind_key,
+                        cache_key_key=cache_key_key,
+                        cached_key=cached_key,
+                    )
+                    for sent_msg, entry in zip(sent_group, batch)
+                ))
+            finally:
+                for thumbnail_path in thumbnail_paths:
+                    try:
+                        Path(thumbnail_path).unlink(missing_ok=True)
+                    except OSError:
+                        pass
 
         return last_sent_message
 
@@ -470,19 +476,28 @@ async def send_cached_media_entries(
     send_kwargs: dict[str, Any] = {
         "caption": caption,
         "reply_markup": reply_markup,
-        "reply_to_message_id": message.message_id,
     }
     if parse_mode is not None:
         send_kwargs["parse_mode"] = parse_mode
 
     if as_document:
         send_kwargs["disable_content_type_detection"] = True
-        sent_message = await message.reply_document(document=media_ref, **send_kwargs)
+        sent_message = await message.answer_document(document=media_ref, **send_kwargs)
     elif media_kind == "video":
-        send_kwargs.update(await build_video_send_kwargs(str(last_entry.get(path_key)) if last_entry.get(path_key) else None))
-        sent_message = await message.reply_video(video=media_ref, **send_kwargs)
+        video_kwargs, thumbnail_path = await build_video_send_kwargs(
+            str(last_entry.get(path_key)) if last_entry.get(path_key) else None
+        )
+        send_kwargs.update(video_kwargs)
+        try:
+            sent_message = await message.answer_video(video=media_ref, **send_kwargs)
+        finally:
+            if thumbnail_path:
+                try:
+                    Path(thumbnail_path).unlink(missing_ok=True)
+                except OSError:
+                    pass
     else:
-        sent_message = await message.reply_photo(photo=media_ref, **send_kwargs)
+        sent_message = await message.answer_photo(photo=media_ref, **send_kwargs)
 
     await _cache_sent_entry(
         db_service,

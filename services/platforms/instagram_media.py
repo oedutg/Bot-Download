@@ -612,10 +612,16 @@ async def fetch_instagram_media(url: str, output_dir: str = "/root/Bot-Download/
             items = await loop.run_in_executor(None, download_parth, clean_url, output_dir)
             if items:
                 logger.info("Instagram parth-dl success: items=%s", len(items))
-                return await _with_instagram_metadata(InstagramVideo(
-                    id=post_id, description="", author="instagram_user",
+                metadata = {}
+                try:
+                    metadata = await loop.run_in_executor(None, fetch_post_metadata, clean_url)
+                except Exception as exc:
+                    logger.warning("Instagram embed metadata unavailable: %s", type(exc).__name__)
+                return InstagramVideo(
+                    id=post_id, description=metadata.get("description", ""),
+                    author=metadata.get("author") or "instagram_user",
                     media_list=[InstagramMedia(**item) for item in items],
-                ), clean_url)
+                )
         except Exception as exc:
             logger.warning("Instagram parth-dl failed: %s", type(exc).__name__)
         finally:
