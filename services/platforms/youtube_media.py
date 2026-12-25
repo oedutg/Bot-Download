@@ -11,6 +11,7 @@ from typing import Any, Awaitable, Callable, Optional
 from services.logger import logger as logging
 from services.media.artist_names import normalize_artist_names
 from services.platforms.ytdlp_helpers import (
+    cookie_file_guard,
     mp3_extract_postprocessors,
     resolve_downloaded_path,
     run_ytdlp_download,
@@ -398,8 +399,9 @@ class YouTubeMediaService:
     _resolve_downloaded_path = staticmethod(resolve_downloaded_path)
 
     def _extract_info(self, url: str, ydl_opts: dict[str, Any]) -> Optional[dict[str, Any]]:
-        with self._youtube_dl_factory(ydl_opts) as ydl:
-            return ydl.extract_info(url, download=False)
+        with cookie_file_guard(ydl_opts):
+            with self._youtube_dl_factory(ydl_opts) as ydl:
+                return ydl.extract_info(url, download=False)
 
     @staticmethod
     def _has_video_streams(info: Optional[dict[str, Any]]) -> bool:
@@ -452,9 +454,10 @@ class YouTubeMediaService:
                 playlistend=1,
                 noplaylist=False,
             )
-            with self._youtube_dl_factory(ydl_opts) as ydl:
-                search = ydl.extract_info(f"ytsearch1:{query}", download=False)
-                entries = (search or {}).get("entries") or []
+            with cookie_file_guard(ydl_opts):
+                with self._youtube_dl_factory(ydl_opts) as ydl:
+                    search = ydl.extract_info(f"ytsearch1:{query}", download=False)
+            entries = (search or {}).get("entries") or []
             if not entries:
                 return None
             candidate = entries[0] or {}

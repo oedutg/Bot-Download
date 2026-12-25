@@ -395,6 +395,27 @@ yt-dlp cannot download yet — try another client. If the provider is unreachabl
 `systemctl status bgutil-pot-provider` (or `docker logs bgutil-provider`), and check
 that `canvas` compiled when you used the node backend.
 
+### 2b-bis. One cookie file, one download at a time
+
+`cookies/youtube.txt` is a single shared jar and yt-dlp **writes the rotated cookies back
+into it when the `YoutubeDL` instance closes**. The bot allows several downloads at once,
+so two workers could save that jar simultaneously: the last writer wins with a copy that
+is only partially newer, YouTube sees mismatched account cookies, flags the request and
+answers `Set-Cookie: LOGIN_INFO=; expires=...`. What you observe is "the account got
+logged out" — and re-seeding a jar from that moment restores a session that keeps dying.
+
+`services/platforms/ytdlp_helpers.cookie_file_guard()` serialises the yt-dlp runs that
+share the same cookie path (locked per absolute path, so unrelated jars never wait on
+each other). It wraps every download and every metadata extraction:
+
+```env
+YTDLP_COOKIE_FILE_LOCK=0   # opt out, restores the previous racy behaviour
+```
+
+Cost: YouTube jobs run one at a time per jar. That is the right trade for a service whose
+scarcest resource is a session, not throughput. If you would rather keep parallelism, use
+the browser-cookie mode in 2a-bis: it never writes anything, so nothing can race.
+
 ### 2c. When a valid session still returns only storyboards (SABR)
 
 Signature, in this order: the jar has a live session (`LOGIN_INFO=True`, and
