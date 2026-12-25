@@ -251,8 +251,14 @@ and restart the bot after changing it.
   `web_embedded` all fail; with one, yt-dlp may still only expose SABR-only formats,
   which stable yt-dlp cannot download yet.
 - **Cookie hygiene**: a 131-cookie Firefox jar contains many unrelated `ST-*`/Google
-  cookies; keep only `.youtube.com`/`google.com` entries, and prefer the exported
-  `cookies/youtube.txt` over `--cookies-from-browser`.
+  cookies; keep only `.youtube.com`/`google.com` entries in `cookies/youtube.txt` if the
+  request gets rejected with 413.
+- **Firefox, not Chrome**: a Chrome profile needs the OS keyring to decrypt its cookie
+  database, so `YTDLP_YOUTUBE_COOKIES_FROM_BROWSER=chrome:/path` usually loads an empty
+  jar on a server (and the bot then also ignores `YTDLP_YOUTUBE_COOKIES_FILE`, it logs a
+  warning about it). Use the Firefox profile whose `cookies.sqlite` is unencrypted, or an
+  exported `cookies.txt`. When Firefox and a cookie file are both configured, yt-dlp
+  merges the two jars.
 
 ## Docker
 

@@ -268,3 +268,43 @@ async def test_download_with_ytdlp_does_not_retry_for_unavailable_video(tmp_path
 
     assert result is None
     assert len(attempts) == 1
+
+
+def test_build_ytdlp_youtube_options_chrome_browser_wins_over_cookie_file(monkeypatch, tmp_path):
+    cookies = tmp_path / "cookies.txt"
+    cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    monkeypatch.setenv("YTDLP_YOUTUBE_COOKIES_FILE", str(cookies))
+    monkeypatch.setenv(
+        "YTDLP_YOUTUBE_COOKIES_FROM_BROWSER",
+        "chrome:/home/firefoxbot/.config/google-chrome/Default",
+    )
+
+    options = build_ytdlp_youtube_options(skip_download=True)
+
+    assert options["cookiesfrombrowser"] == (
+        "chrome",
+        "/home/firefoxbot/.config/google-chrome/Default",
+        None,
+        None,
+    )
+    assert "cookiefile" not in options
+
+
+def test_build_ytdlp_youtube_options_keeps_cookie_file_for_firefox(monkeypatch, tmp_path):
+    cookies = tmp_path / "cookies.txt"
+    cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    monkeypatch.setenv("YTDLP_YOUTUBE_COOKIES_FILE", str(cookies))
+    monkeypatch.setenv(
+        "YTDLP_YOUTUBE_COOKIES_FROM_BROWSER",
+        "firefox:/home/firefoxbot/.config/mozilla/firefox/p2u2gipq.default-release",
+    )
+
+    options = build_ytdlp_youtube_options(skip_download=True)
+
+    assert options["cookiesfrombrowser"] == (
+        "firefox",
+        "/home/firefoxbot/.config/mozilla/firefox/p2u2gipq.default-release",
+        None,
+        None,
+    )
+    assert options["cookiefile"] == str(cookies)

@@ -166,8 +166,18 @@ def build_ytdlp_youtube_options(**overrides: Any) -> dict[str, Any]:
     if cookies_from_browser and cookies_from_browser.strip():
         try:
             options["cookiesfrombrowser"] = _parse_cookies_from_browser(cookies_from_browser)
-            if options["cookiesfrombrowser"][0] == "chrome":
-                options.pop("cookiefile", None)
+            if options["cookiesfrombrowser"][0] == "chrome" and options.pop("cookiefile", None):
+                # Chrome cookies need the profile keyring; on a server this usually
+                # yields an empty jar, and mixing it with a cookie file hid the issue.
+                logging.warning(
+                    "YTDLP_YOUTUBE_COOKIES_FROM_BROWSER uses Chrome, so the cookie file is ignored; "
+                    "prefer a Firefox profile (YTDLP_YOUTUBE_COOKIES_FROM_BROWSER=firefox:/path) "
+                    "or an exported cookies.txt (YTDLP_YOUTUBE_COOKIES_FILE)"
+                )
+            elif "cookiefile" in options:
+                logging.info(
+                    "Both cookiesfrombrowser and cookiefile configured; yt-dlp merges both jars"
+                )
         except ValueError as exc:
             logging.warning("Ignoring %s", exc)
 
