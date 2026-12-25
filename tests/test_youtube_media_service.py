@@ -6,6 +6,8 @@ from services.platforms.youtube_media import (
     YTDLP_FORMAT_720,
     YouTubeMediaService,
     build_ytdlp_youtube_options,
+    is_missing_formats_error,
+    with_fallback_player_clients,
 )
 from tests.conftest import FakeYoutubeDL
 
@@ -176,3 +178,93 @@ def test_build_ytdlp_youtube_options_skips_missing_default_cookies_file(monkeypa
     options = build_ytdlp_youtube_options(skip_download=True)
 
     assert "cookiefile" not in options
+
+
+def test_build_ytdlp_youtube_options_does_not_force_player_clients(monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT", raising=False)
+    monkeypatch.delenv("YTDLP_YOUTUBE_PO_TOKEN", raising=False)
+
+    options = build_ytdlp_youtube_options(skip_download=True)
+
+    assert options["extractor_args"] == {}
+
+
+def test_with_fallback_player_clients_uses_pot_free_clients(monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS", raising=False)
+    monkeypatch.setenv("YTDLP_YOUTUBE_PLAYER_CLIENT", "web")
+    options = build_ytdlp_youtube_options(skip_download=True)
+
+    fallback = with_fallback_player_clients(options)
+
+    assert fallback["extractor_args"]["youtube"]["player_client"] == ["tv_samsung", "visionos"]
+    # The primary options must never be mutated: they are retried as-is elsewhere.
+    assert options["extractor_args"]["youtube"]["player_client"] == ["web"]
+
+
+def test_with_fallback_player_clients_can_be_disabled(monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT", raising=False)
+    monkeypatch.delenv("YTDLP_YOUTUBE_PO_TOKEN", raising=False)
+    monkeypatch.setenv("YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS", "")
+
+    options = build_ytdlp_youtube_options(skip_download=True)
+
+    assert with_fallback_player_clients(options) is None
+
+
+def test_is_missing_formats_error_matches_storyboard_only_extraction():
+    assert is_missing_formats_error(
+        Exception("ERROR: [youtube] DhmxUZF9zCI: Requested format is not available")
+    )
+    assert is_missing_formats_error("No video formats found!")
+    assert not is_missing_formats_error(Exception("Video unavailable"))
+
+
+@pytest.mark.asyncio
+async def test_download_with_ytdlp_metrics_retries_with_fallback_clients(tmp_path, monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT", raising=False)
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS", raising=False)
+    seen_clients: list[list[str]] = []
+
+    class FailingPrimaryYoutubeDL(FakeYoutubeDL):
+        def download(self, urls):
+            raise RuntimeError("ERROR: [youtube] abc123: Requested format is not available")
+
+    def failing_factory(options):
+        clients = options.get("extractor_args", {}).get("youtube", {}).get("player_client") or []
+        seen_clients.append(list(clients))
+        if not clients:
+            return FailingPrimaryYoutubeDL(options)
+        return FakeYoutubeDL(options, payload=b"fallback-bytes")
+
+    service = _make_service(tmp_path, youtube_dl_factory=failing_factory)
+
+    metrics = await service.download_with_ytdlp_metrics(
+        "https://youtube.com/shorts/abc123",
+        "video.mp4",
+        "bestvideo+bestaudio/best",
+        "youtube_video",
+    )
+
+    assert metrics is not None
+    assert Path(metrics.path).read_bytes() == b"fallback-bytes"
+    assert seen_clients[0] == []
+    assert seen_clients[1] == ["tv_samsung", "visionos"]
+
+
+@pytest.mark.asyncio
+async def test_download_with_ytdlp_does_not_retry_for_unavailable_video(tmp_path, monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT", raising=False)
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS", raising=False)
+    attempts: list[int] = []
+
+    class UnavailableYoutubeDL(FakeYoutubeDL):
+        def download(self, urls):
+            attempts.append(1)
+            raise RuntimeError("ERROR: [youtube] abc123: Video unavailable")
+
+    service = _make_service(tmp_path, youtube_dl_factory=lambda options: UnavailableYoutubeDL(options))
+
+    result = await service.download_with_ytdlp("https://youtube.com/watch?v=abc123", "video.mp4")
+
+    assert result is None
+    assert len(attempts) == 1

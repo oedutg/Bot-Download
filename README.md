@@ -105,7 +105,11 @@ YTDLP_YOUTUBE_COOKIES_FILE=cookies/youtube.txt
 # Override executable discovery only when a runtime is not on PATH:
 # YTDLP_YOUTUBE_JS_RUNTIMES=deno:/path/to/deno,node:/path/to/node
 # YTDLP_YOUTUBE_REMOTE_COMPONENTS=ejs:github
-# YTDLP_YOUTUBE_PLAYER_CLIENT=web,android
+# Force innertube clients only when the diagnostic script says so (see "YouTube 403" below):
+# YTDLP_YOUTUBE_PLAYER_CLIENT=tv_samsung,visionos
+# Clients retried once when extraction returns storyboards instead of streams.
+# Empty disables the retry; default is tv_samsung,visionos.
+# YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS=tv_samsung,visionos
 # YTDLP_YOUTUBE_PO_TOKEN=web.gvs+your_token
 
 # Performance tuning
@@ -176,6 +180,73 @@ Recommended setup:
 The `cookies` directory is kept in git with `cookies/.gitkeep`, but real cookie files are ignored by git and Docker builds. Treat `cookies/youtube.txt` like a password: do not commit it, paste it in chats, or bake it into images.
 
 For Docker Compose, the repository mounts `./cookies` into the container as `/app/cookies`, so the same `cookies/youtube.txt` path works inside the container. The bot startup fixes ownership on that mount because `yt-dlp` may need to update the cookie jar.
+
+## YouTube 403 / "Only images are available"
+
+A log like this means YouTube refused the innertube player API request, so `yt-dlp` only found storyboards:
+
+```text
+[youtube] DhmxUZF9zCI: Downloading tv downgraded client config
+[youtube] DhmxUZF9zCI: Downloading tv downgraded player API JSON
+WARNING: [youtube] DhmxUZF9zCI: Unable to download API page: HTTP Error 403: Forbidden
+WARNING: Only images are available for download. use --list-formats to see them
+```
+
+The cause is which innertube client your IP is allowed to use — not the URL, the cookies or the bot:
+
+- Since the 2026.12 rollout every logged-in YouTube session is extracted with the
+  `tv_downgraded` + `web` clients, and both need a GVS PO Token plus a "trusted" IP.
+  Datacenter IPs (OVH, Contabo, Hetzner, ...) are frequently refused with `403`,
+  which yt-dlp reports as "Unable to download API page".
+- With cookies present, yt-dlp switches away from the PO-Token-free clients
+  (`tv_samsung`, `visionos`) that plain `yt-dlp <url>` would use, so a signed-in
+  cookie jar can make things **worse**.
+- `--impersonate chrome` only changes the TLS fingerprint; it does not bypass the
+  player API check.
+
+### 1. Find out what still works on your server
+
+Run the diagnostic with the bot virtualenv, on the same host (and same user) as the bot:
+
+```bash
+venv/bin/python scripts/diagnose_youtube_ytdlp.py https://youtube.com/shorts/DhmxUZF9zCI
+
+# compare a specific cookie source, or probe from inside the VPN namespace:
+venv/bin/python scripts/diagnose_youtube_ytdlp.py --cookies-from-browser "firefox:/home/firefoxbot/.config/mozilla/firefox/p2u2gipq.default-release" <url>
+venv/bin/python scripts/diagnose_youtube_ytdlp.py --netns ph-proton <url>
+```
+
+It sweeps `default`, `tv_samsung,visionos`, `tv_downgraded`, `tv`, `web`, `android`,
+`ios` and `mweb`, with and without cookies, and prints one line per attempt plus the
+detected PO Token/JS runtimes. It never downloads media and never prints cookie values.
+
+### 2. Apply the result
+
+```env
+# example: the only combination that returned real streams on that IP
+YTDLP_YOUTUBE_PLAYER_CLIENT=tv_samsung,visionos
+```
+
+The bot also retries once with `YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS`
+(default `tv_samsung,visionos`) whenever yt-dlp extracted the video but produced no
+playable stream — the exact signature of this failure — so a single refused client
+no longer kills the download. Set the variable to an empty value to disable the retry,
+and restart the bot after changing it.
+
+### 3. If every client is refused
+
+- **Egress IP**: the 403 follows the IP, so route YouTube through another exit.
+  `--netns ph-proton` in the diagnostic (and `ip netns exec ph-proton yt-dlp ...`)
+  tests this in seconds; a proxy works too (`--proxy`).
+- **Update yt-dlp**: `venv/bin/pip install -U "yt-dlp[default]"` (or the nightly with
+  `--pre`); YouTube's anti-bot behaviour changes weekly and the extractor is updated constantly.
+- **PO Token provider**: install `bgutil-ytdlp-pot-provider` (its generator sidecar must
+  also run) and test the `web` client. Without a provider, `web`, `mweb`, `ios` and
+  `web_embedded` all fail; with one, yt-dlp may still only expose SABR-only formats,
+  which stable yt-dlp cannot download yet.
+- **Cookie hygiene**: a 131-cookie Firefox jar contains many unrelated `ST-*`/Google
+  cookies; keep only `.youtube.com`/`google.com` entries, and prefer the exported
+  `cookies/youtube.txt` over `--cookies-from-browser`.
 
 ## Docker
 
