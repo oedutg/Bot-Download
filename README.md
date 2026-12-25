@@ -188,6 +188,41 @@ the private window and never open that session again. Cookies harvested from a r
 profile that stays open (or that the bot reuses for other platforms) get rotated by
 YouTube and stop working within minutes.
 
+### Keeping cookies alive without regenerating them by hand
+
+`--cookies-from-browser` looks convenient, but it is the variant that dies fastest:
+YouTube rotates the session cookies on almost every request and yt-dlp can only write
+rotated cookies back into a **cookie file**. With a browser jar there is nowhere to save
+them, the browser keeps the stale copy, and the next run is answered with
+`The provided YouTube account cookies are no longer valid` / `LOGIN_REQUIRED`.
+
+So the low-maintenance setup is: seed a cookie file from the Firefox profile you already
+keep signed in, and let yt-dlp maintain it.
+
+```bash
+# one-time seed (reads the profile, never modifies it)
+venv/bin/python scripts/export_youtube_cookies.py \
+  --profile firefox:/home/firefoxbot/.config/mozilla/firefox/p2u2gipq.default-release
+
+# cron friendly: validates the current file and only re-seeds when the session died
+venv/bin/python scripts/export_youtube_cookies.py --if-needed
+```
+
+```env
+YTDLP_YOUTUBE_COOKIES_FILE=cookies/youtube.txt
+#YTDLP_YOUTUBE_COOKIES_FROM_BROWSER=
+YOUTUBE_FIREFOX_PROFILE=
+```
+
+Daily cron example (re-seeds only when needed, so nothing to do by hand):
+
+```cron
+15 5 * * * cd /root/Bot-Download && venv/bin/python scripts/export_youtube_cookies.py --if-needed >> logs/youtube_cookies.log 2>&1
+```
+
+The only manual step left is signing in again in that browser profile when YouTube logs
+the account out (the script and the bot both log `no longer valid` when it happens).
+
 Use a **single** cookie source. `YTDLP_YOUTUBE_COOKIES_FILE` is ignored whenever
 `YTDLP_YOUTUBE_COOKIES_FROM_BROWSER` is set (override with
 `YTDLP_YOUTUBE_COOKIES_MERGE=1`), because yt-dlp writes the merged jar back into the
