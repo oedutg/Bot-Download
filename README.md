@@ -235,9 +235,15 @@ and restart the bot after changing it.
 
 ### 3. If every client is refused
 
+- **Old yt-dlp first**: a `403` on the player API is often just a stale extractor.
+  Bumping `yt-dlp` (for example 2026.12.06 → 2026.12.12) made the exact same
+  `default`+cookies combination return 21 formats again on a Contabo VPS, while the
+  older build listed storyboards only. Always re-run the diagnostic after upgrading.
 - **Egress IP**: the 403 follows the IP, so route YouTube through another exit.
   `--netns ph-proton` in the diagnostic (and `ip netns exec ph-proton yt-dlp ...`)
-  tests this in seconds; a proxy works too (`--proxy`).
+  tests this in seconds; a proxy works too (`--proxy`). Note that a VPN exit is not
+  automatically better: in practice the VPN exit asked for a signed-in session for
+  *every* client while the plain host IP worked, so test instead of assuming.
 - **Update yt-dlp**: `venv/bin/pip install -U "yt-dlp[default]"` (or the nightly with
   `--pre`); YouTube's anti-bot behaviour changes weekly and the extractor is updated constantly.
 - **PO Token provider**: install `bgutil-ytdlp-pot-provider` (its generator sidecar must

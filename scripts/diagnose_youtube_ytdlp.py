@@ -287,7 +287,15 @@ def _recommend(results: list[dict[str, Any]], diagnostics: dict[str, Any]) -> in
             "     --clients web   # needs a working provider, otherwise it also fails"
         )
     elif "bot_check" in markers:
-        print("YouTube is asking for a signed-in session; refresh cookies/youtube.txt from a logged-in browser.")
+        if any(item["cookies"] == "with" for item in results):
+            print(
+                "YouTube asks for a signed-in session even with cookies. Either this egress IP\n"
+                "is refused (VPN/proxy exits are often worse than the host IP) or the cookie\n"
+                "session is stale: open youtube.com in that browser profile, sign in again and\n"
+                "re-run. Without cookies this check is expected."
+            )
+        else:
+            print("YouTube is asking for a signed-in session; refresh cookies/youtube.txt from a logged-in browser.")
     else:
         print("check the error column above; try --impersonate chrome and a different egress IP.")
     return 1
