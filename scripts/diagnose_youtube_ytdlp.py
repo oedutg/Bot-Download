@@ -189,9 +189,35 @@ def _describe(result: dict[str, Any]) -> str:
     return f"{reason}: {detail}" if detail else reason
 
 
+def _env_extra_extractor_args() -> dict[str, list[str]]:
+    """`YTDLP_YOUTUBE_EXTRACTOR_ARGS`, parsed like `--extractor-args`."""
+    raw = os.getenv("YTDLP_YOUTUBE_EXTRACTOR_ARGS", "")
+    parsed: dict[str, list[str]] = {}
+    for chunk in raw.split(";"):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        key, _, value = chunk.partition("=")
+        key = key.strip().lower().replace("-", "_")
+        if key:
+            parsed[key] = [item.strip() for item in value.split(",") if item.strip()]
+    return parsed
+
+
+def _env_remote_components() -> set[str]:
+    raw = os.getenv("YTDLP_YOUTUBE_REMOTE_COMPONENTS", "")
+    return {item.strip() for item in raw.split(",") if item.strip()}
+
+
 def _run_matrix(urls: Iterable[str], args: argparse.Namespace) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     base = _base_options(args)
     cookie_options = _cookie_options(args)
+    # Mirror the bot: without the EJS solver the SABR build drops every format, and
+    # without formats=duplicate the SABR-only responses look empty for every client.
+    _base_youtube_args = _env_extra_extractor_args()
+    remote_components = _env_remote_components()
+    if remote_components:
+        base["remote_components"] = remote_components
     client_sets = [_split(item) for item in args.clients] if args.clients else list(PROBE_CLIENT_SETS)
     cookie_modes = _split(args.cookie_modes) or ("with", "without")
     unknown_modes = set(cookie_modes) - {"with", "without"}
@@ -209,8 +235,11 @@ def _run_matrix(urls: Iterable[str], args: argparse.Namespace) -> tuple[list[dic
                 options["logger"] = capture = CaptureLogger()
                 if mode == "with" and cookie_options:
                     options.update(cookie_options)
+                youtube_args = dict(_base_youtube_args)
                 if clients:
-                    options["extractor_args"] = {"youtube": {"player_client": list(clients)}}
+                    youtube_args["player_client"] = list(clients)
+                if youtube_args:
+                    options["extractor_args"] = {"youtube": youtube_args}
                 info, error, elapsed = _extract(url, options, args.timeout)
                 video, audio, height = _summarize(info)
                 if error is not None:
@@ -409,7 +438,9 @@ def main(argv: list[str] | None = None) -> int:
         f"player_client={os.getenv('YTDLP_YOUTUBE_PLAYER_CLIENT') or '-'} | "
         f"cookies_file={os.getenv('YTDLP_YOUTUBE_COOKIES_FILE') or '-'} | "
         f"cookies_from_browser={os.getenv('YTDLP_YOUTUBE_COOKIES_FROM_BROWSER') or '-'} | "
-        f"pot_base_url={os.getenv('YTDLP_YOUTUBE_POT_BASE_URL') or '-'}"
+        f"pot_base_url={os.getenv('YTDLP_YOUTUBE_POT_BASE_URL') or '-'} | "
+        f"extractor_args={os.getenv('YTDLP_YOUTUBE_EXTRACTOR_ARGS') or '-'} | "
+        f"remote_components={os.getenv('YTDLP_YOUTUBE_REMOTE_COMPONENTS') or '-'}"
     )
     print(f"{'cookies':>7} | {'player_client':<20} | {'result':<68} | time")
     print("-" * 116)
