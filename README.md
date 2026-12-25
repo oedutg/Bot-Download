@@ -311,6 +311,33 @@ value to disable both retries, and restart the bot after changing it.
 Because the metadata step may now run twice, raise `YTDLP_YOUTUBE_INFO_TIMEOUT_SECONDS`
 (default `45`) if a slow extraction hits the timeout.
 
+### 2a-bis. The exported file vs the browser profile
+
+Two ways to hand the session to yt-dlp, with different failure modes:
+
+| | file (`cookies/youtube.txt`) | profile (`--cookies-from-browser`) |
+|---|---|---|
+| rotation | yt-dlp writes rotated cookies back | read-only, never written |
+| a flagged request | YouTube's `Set-Cookie: LOGIN_INFO=; expires=…` is persisted, so the jar really loses the session | the deletion dies with that request; the next download reads the profile again |
+| concurrency | every process that downloads rewrites the same file | the profile is only read |
+| recovery | automatic (`--if-needed` re-seeds) | manual login in Firefox when YouTube invalidates the session for real |
+| best for | many parallel consumers, unattended servers | one bot, one profile, and a dislike of re-seeding |
+
+The profile mode is the simplest one that worked on a host where the jar kept losing
+`LOGIN_INFO` right after a bot-check: nothing is written, so nothing rots.
+
+```env
+YTDLP_YOUTUBE_COOKIES_FROM_BROWSER=firefox:/home/firefoxbot/.config/mozilla/firefox/p2u2gipq.default-release
+# YTDLP_YOUTUBE_COOKIES_FILE=      <- leave it out; a file is ignored anyway
+# YTDLP_YOUTUBE_COOKIES_MERGE=1   <- only if you intentionally want both jars
+YOUTUBE_FIREFOX_PROFILE=
+```
+
+With this mode the re-seed cron has nothing to do — remove it (`crontab -e`) — and the
+bootstrapping script stays useful for the day you switch back: `--if-needed` writes the
+file from the same profile. Do not combine both: yt-dlp writes the merged jar into the
+file and YouTube then answers "the provided cookies are no longer valid".
+
 ### 2b. PO Token instead of cookies (no session to expire)
 
 Cookies work until YouTube decides the session is no longer valid — on a shared
