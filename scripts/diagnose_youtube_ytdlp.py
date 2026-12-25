@@ -49,6 +49,8 @@ MARKERS = {
     "api_403": ("unable to download api page: http error 403", "http error 403: forbidden"),
     "api_429": ("http error 429", "too many requests"),
     "cookies_invalid": ("no longer valid", "have likely been rotated"),
+    "pot_used": ("retrieved a gvs po token", "generating a gvs po token",
+                 "retrieved a player po token", "retrieved a subs po token"),
     "bot_check": ("sign in to confirm", "confirm you're not a bot", "confirm you’re not a bot"),
     "sabr": ("sabr streaming", "sabr-only"),
     "login_required": ("please log in", "login required", "sign in"),
@@ -338,6 +340,16 @@ def _recommend(results: list[dict[str, Any]], diagnostics: dict[str, Any]) -> in
             print("YouTube is asking for a signed-in session; refresh cookies/youtube.txt from a logged-in browser.")
     else:
         print("check the error column above; try --impersonate chrome and a different egress IP.")
+    if "bgutil" in str(diagnostics.get("pot", "")) and not any(
+        "pot_used" in item["markers"] for item in results
+    ):
+        print(
+            "\nA provider is registered but no PO Token was requested: with a LOGIN_REQUIRED\n"
+            "player response YouTube wants a session, not a token. The combination that is\n"
+            "worth testing is cookies + token + web client:\n"
+            "  .env: YTDLP_YOUTUBE_COOKIES_FILE=...  YTDLP_YOUTUBE_PLAYER_CLIENT=web\n"
+            "  then: --cookie-modes with --clients web"
+        )
     if "bgutil" not in str(diagnostics.get("pot", "")):
         print(
             "\nNo PO Token provider registered. On a flagged IP that is usually what blocks the\n"

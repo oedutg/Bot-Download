@@ -330,6 +330,22 @@ venv/bin/python scripts/diagnose_youtube_ytdlp.py \
 ```
 
 `environment` must list `pot: bgutil:http-<version> (external)` and `provider: ... ok`.
+
+A token does **not** replace a session: when the player response is `LOGIN_REQUIRED`
+(the usual case for a flagged datacenter IP) every client without cookies fails even
+with the provider up. The combination worth running is **cookies + token + `web`**:
+
+```env
+YTDLP_YOUTUBE_COOKIES_FILE=/root/Bot-Download/cookies/youtube.txt
+YTDLP_YOUTUBE_PLAYER_CLIENT=web
+# opcional: com sessão viva, os clientes de TV podem encerrá-la; desligue o retry
+YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS=
+```
+
+```bash
+venv/bin/python scripts/diagnose_youtube_ytdlp.py --cookie-modes with \
+  --clients web --clients mweb --clients default <url>
+```
 If a result column shows `sabr`, that client only offered SABR formats, which stable
 yt-dlp cannot download yet — try another client. If the provider is unreachable:
 `systemctl status bgutil-pot-provider` (or `docker logs bgutil-provider`), and check
