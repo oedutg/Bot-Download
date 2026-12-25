@@ -140,3 +140,29 @@ def test_validate_uses_the_player_client_from_env(monkeypatch):
 
     assert export.validate(Path("/tmp/cookies.txt"), 10.0) == "ok"
     assert seen["extractor_args"] == {"youtube": {"player_client": ["web"]}}
+
+
+def test_validate_probes_a_copy_and_leaves_the_live_jar_untouched(tmp_path, monkeypatch):
+    """A cron run that finds nothing to do must not rewrite the jar the bot uses."""
+    out = _write_jar(tmp_path / "youtube.txt", ["LOGIN_INFO", "SAPISID"])
+    before = (out.read_bytes(), out.stat().st_mtime_ns)
+    seen = {}
+
+    class FakeYDL:
+        def __init__(self, options):
+            seen["cookiefile"] = options["cookiefile"]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def extract_info(self, *_a, **_k):
+            return {"formats": [{"vcodec": "avc1"}]}
+
+    monkeypatch.setattr(export.yt_dlp, "YoutubeDL", FakeYDL)
+
+    assert export.validate(out, 5.0) == "ok"
+    assert seen["cookiefile"] != str(out)
+    assert (out.read_bytes(), out.stat().st_mtime_ns) == before

@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -143,8 +145,34 @@ def export_from_browser(profile: str, out_path: Path) -> dict[str, Any]:
     return summary
 
 
+def _probe_copy(path: Path) -> tuple[Path, Optional[Path]]:
+    """Validate a throwaway copy so a no-op run never rewrites the live jar.
+
+    yt-dlp saves the rotated cookies when the YoutubeDL instance closes, so pointing it
+    at the real file made every cron run write the jar the bot is downloading with.
+    """
+    try:
+        with tempfile.NamedTemporaryFile(
+            prefix="yt-cookie-probe-", suffix=".txt", delete=False
+        ) as handle:
+            temp_path = Path(handle.name)
+        shutil.copy2(path, temp_path)
+        return temp_path, temp_path
+    except OSError:
+        return path, None
+
+
 def validate(path: Path, timeout: float) -> str:
     """Return 'ok', 'invalid' or 'error' for the session stored in `path`."""
+    probe_path, temp_path = _probe_copy(path)
+    try:
+        return _validate_cookies(probe_path, timeout)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
+def _validate_cookies(path: Path, timeout: float) -> str:
     logger = QuietLogger()
     options: dict[str, Any] = {
         "quiet": True,
