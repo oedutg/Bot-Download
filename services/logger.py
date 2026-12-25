@@ -22,6 +22,21 @@ PERF_LOG = os.path.join(LOG_DIR, "perf_log.jsonl")
 os.makedirs(LOG_DIR, exist_ok=True)
 
 _DISABLE_SINKS_ENV = "LOG_DISABLE_SINKS"
+LOG_LEVEL_ENV = "LOG_LEVEL"
+
+
+def _handler_level() -> int:
+    """Console/file verbosity: INFO unless .env asks for more (DEBUG, WARNING, ...)."""
+    raw = os.getenv(LOG_LEVEL_ENV, "").strip().upper()
+    if not raw:
+        return logging.INFO
+    level = getattr(logging, raw, None)
+    if not isinstance(level, int):
+        logging.getLogger("maxload").warning(
+            "Ignoring %s=%r: not a logging level name", LOG_LEVEL_ENV, raw
+        )
+        return logging.INFO
+    return level
 
 
 def _sinks_disabled() -> bool:
@@ -435,8 +450,13 @@ def _safe_add_handler(
 if _sinks_disabled():
     _base_logger.addHandler(logging.NullHandler())
 else:
-    _base_logger.addHandler(_build_console_handler(logging.INFO))
-    _safe_add_handler(lambda: _build_file_handler(INFO_LOG, logging.INFO), description="info file logger", path=INFO_LOG)
+    _console_level = _handler_level()
+    _base_logger.addHandler(_build_console_handler(_console_level))
+    _safe_add_handler(
+        lambda: _build_file_handler(INFO_LOG, _console_level),
+        description="info file logger",
+        path=INFO_LOG,
+    )
     _safe_add_handler(lambda: _build_file_handler(ERROR_LOG, logging.ERROR), description="error file logger", path=ERROR_LOG)
     _safe_add_handler(lambda: _build_json_handler(EVENT_LOG, "event"), description="event json logger", path=EVENT_LOG)
     _safe_add_handler(lambda: _build_json_handler(PERF_LOG, "perf"), description="perf json logger", path=PERF_LOG)

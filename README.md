@@ -530,6 +530,26 @@ The bot writes both human-readable and structured logs:
 
 The logging layer adds request-scoped context such as `service`, `flow`, and `request_id`, which makes it easier to trace a single user action across fetch, queue, download, and delivery steps.
 
+Everything is enabled by default at `INFO`; there is nothing to turn on. Two variables tune
+it:
+
+```env
+LOG_DIR=logs        # where the four log files live
+LOG_LEVEL=DEBUG     # console + bot_log.log verbosity (INFO default, WARNING to quieten)
+```
+
+```bash
+# live view under systemd (console sink goes to the journal)
+journalctl -u bot-download.service -f -n 50
+journalctl -u bot-download.service --since "1 hour ago" | grep -iE "youtube|yt-dlp"
+# the files, with rotation kept at 5 MB x 5
+tail -f logs/bot_log.log logs/error_log.log
+```
+
+`LOG_LEVEL=WARNING` is the cheapest way to stop the journal from filling with per-request
+`INFO` lines when only failures matter; `DEBUG` is what to use when a download needs
+tracing line by line (it also surfaces yt-dlp's debug messages).
+
 ## Development Notes
 
 - The project expects a custom Telegram Bot API endpoint via `CUSTOM_API_URL`
