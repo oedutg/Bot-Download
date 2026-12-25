@@ -218,11 +218,20 @@ YTDLP_YOUTUBE_COOKIES_FILE=cookies/youtube.txt
 YOUTUBE_FIREFOX_PROFILE=
 ```
 
-Daily cron example (re-seeds only when needed, so nothing to do by hand):
+Cron example (re-seeds only when needed, so nothing to do by hand):
 
 ```cron
-15 5 * * * cd /root/Bot-Download && venv/bin/python scripts/export_youtube_cookies.py --if-needed >> logs/youtube_cookies.log 2>&1
+*/15 * * * * cd /root/Bot-Download && venv/bin/python scripts/export_youtube_cookies.py --if-needed >> logs/youtube_cookies.log 2>&1
 ```
+
+Fifteen minutes rather than daily: YouTube answers a flagged request by deleting the
+session cookie itself (`Set-Cookie: LOGIN_INFO=; expires=...`) and yt-dlp writes that
+deletion into the jar, so `cookies/youtube.txt` silently loses `LOGIN_INFO` while
+`sapisid` stays — that is the `LOGIN_INFO=False | SAPISID=True` fingerprint. The browser
+profile keeps its own untouched copy of the session, so a re-seed restores it; the cron
+just has to notice quickly. Do not run the bot and a manual yt-dlp against the same jar
+at the same time: both write the rotated cookies back and a concurrent write can leave
+the file inconsistent.
 
 `--if-needed` treats a file **without** `LOGIN_INFO` as dead and re-seeds it, because such
 a file holds no session at all — even when some lenient player client still answers with
