@@ -219,6 +219,11 @@ def build_ytdlp_youtube_options(**overrides: Any) -> dict[str, Any]:
     if po_token and po_token.strip():
         extractor_args.setdefault("youtube", {})["po_token"] = _split_env_list(po_token)
 
+    # A PO Token provider listening on a non-default address (see scripts/setup_youtube_pot.sh).
+    pot_base_url = os.getenv("YTDLP_YOUTUBE_POT_BASE_URL")
+    if pot_base_url and pot_base_url.strip():
+        extractor_args.setdefault("youtubepot-bgutilhttp", {})["base_url"] = [pot_base_url.strip()]
+
     options["extractor_args"] = extractor_args
 
     remote_components = os.getenv("YTDLP_YOUTUBE_REMOTE_COMPONENTS")

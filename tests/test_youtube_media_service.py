@@ -388,3 +388,14 @@ def test_get_youtube_video_keeps_first_result_when_fallback_is_also_empty(tmp_pa
     info = service.get_youtube_video("https://youtube.com/shorts/abc123")
 
     assert info["title"] == "Storyboards only"
+
+
+def test_build_ytdlp_youtube_options_passes_the_pot_provider_url(monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT", raising=False)
+    monkeypatch.setenv("YTDLP_YOUTUBE_POT_BASE_URL", "http://127.0.0.1:4417")
+
+    options = build_ytdlp_youtube_options(skip_download=True)
+
+    assert options["extractor_args"] == {
+        "youtubepot-bgutilhttp": {"base_url": ["http://127.0.0.1:4417"]}
+    }

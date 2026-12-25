@@ -294,6 +294,47 @@ value to disable both retries, and restart the bot after changing it.
 Because the metadata step may now run twice, raise `YTDLP_YOUTUBE_INFO_TIMEOUT_SECONDS`
 (default `45`) if a slow extraction hits the timeout.
 
+### 2b. PO Token instead of cookies (no session to expire)
+
+Cookies work until YouTube decides the session is no longer valid — on a shared
+account or a datacenter IP that can be a matter of hours, and then the bot has to be
+seed/fixed again. A PO Token removes the session entirely.
+
+```bash
+# docker backend needs nothing else; node backend needs Node >= 22 (+ canvas build deps)
+scripts/setup_youtube_pot.sh                 # auto: docker if available, else node/deno
+scripts/setup_youtube_pot.sh --backend docker --port 4416
+scripts/setup_youtube_pot.sh --remove        # full rollback
+```
+
+It clones/builds the provider at a pinned release, installs the matching
+`bgutil-ytdlp-pot-provider` plugin in the venv, keeps the provider on
+`127.0.0.1:4416` (systemd unit or Docker restart policy) and health-checks `/ping`.
+
+Then, in `.env`, drop the cookies and pick a client that uses the token:
+
+```env
+#YTDLP_YOUTUBE_COOKIES_FILE=
+YTDLP_YOUTUBE_COOKIES_FROM_BROWSER=
+YOUTUBE_FIREFOX_PROFILE=
+YTDLP_YOUTUBE_PLAYER_CLIENT=mweb
+# only when the provider is not on 127.0.0.1:4416
+# YTDLP_YOUTUBE_POT_BASE_URL=http://127.0.0.1:4417
+```
+
+Test before restarting the bot:
+
+```bash
+venv/bin/python scripts/diagnose_youtube_ytdlp.py \
+  --cookie-modes without --clients mweb --clients web --clients default <url>
+```
+
+`environment` must list `pot: bgutil:http-<version> (external)` and `provider: ... ok`.
+If a result column shows `sabr`, that client only offered SABR formats, which stable
+yt-dlp cannot download yet — try another client. If the provider is unreachable:
+`systemctl status bgutil-pot-provider` (or `docker logs bgutil-provider`), and check
+that `canvas` compiled when you used the node backend.
+
 ### 3. If every client is refused
 
 - **Old yt-dlp first**: a `403` on the player API is often just a stale extractor.

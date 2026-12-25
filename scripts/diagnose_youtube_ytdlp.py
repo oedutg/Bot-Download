@@ -25,6 +25,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 from pathlib import Path
+import urllib.request
 from typing import Any, Iterable
 
 try:
@@ -238,6 +239,22 @@ def _diagnostics_from(capture: CaptureLogger) -> dict[str, Any]:
     return diagnostics
 
 
+def _probe_pot_provider(timeout: float = 3.0) -> str:
+    """Return the PO Token provider status reachable at the default/extra address."""
+    addresses = ["http://127.0.0.1:4416"]
+    configured = (os.getenv("YTDLP_YOUTUBE_POT_BASE_URL") or "").strip()
+    if configured and configured not in addresses:
+        addresses.append(configured)
+    results = []
+    for address in addresses:
+        try:
+            with urllib.request.urlopen(f"{address}/ping", timeout=timeout) as response:
+                results.append(f"{address} ok ({response.read().decode().strip() or 'ping'})")
+        except Exception as exc:  # noqa: BLE001 - any failure means "not reachable"
+            results.append(f"{address} unreachable ({type(exc).__name__})")
+    return "; ".join(results)
+
+
 def _merge_diagnostics(target: dict[str, Any], capture: CaptureLogger) -> None:
     """Keep the most informative value seen across attempts (e.g. real POT providers)."""
     for key, value in _diagnostics_from(capture).items():
@@ -309,6 +326,12 @@ def _recommend(results: list[dict[str, Any]], diagnostics: dict[str, Any]) -> in
             print("YouTube is asking for a signed-in session; refresh cookies/youtube.txt from a logged-in browser.")
     else:
         print("check the error column above; try --impersonate chrome and a different egress IP.")
+    if "bgutil" not in str(diagnostics.get("pot", "")):
+        print(
+            "\nNo PO Token provider registered. On a flagged IP that is usually what blocks the\n"
+            "unauthenticated clients: scripts/setup_youtube_pot.sh (docker or node backend)\n"
+            "installs one, then re-run this sweep with --cookie-modes without --clients mweb"
+        )
     return 1
 
 
@@ -359,6 +382,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{'cookies':>7} | {'player_client':<20} | {'result':<68} | time")
     print("-" * 116)
     results, diagnostics = _run_matrix(args.urls, args)
+    diagnostics["provider"] = _probe_pot_provider()
     return _recommend(results, diagnostics)
 
 
