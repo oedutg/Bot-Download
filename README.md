@@ -378,44 +378,56 @@ grep -rl "serverAbrStreamingUrl" .
 ```
 
 The fix is the in-review SABR downloader ([yt-dlp PR #13515](https://github.com/yt-dlp/yt-dlp/pull/13515)),
-published as the `sabr` build. Test it in a throwaway venv first:
+published as the `sabr` build of [bashonly/yt-dlp](https://github.com/bashonly/yt-dlp).
+`scripts/install_youtube_sabr.sh` installs it together with the two pieces people always
+forget (`protobug`, and the `default` extra that carries `requests`/`urllib3`):
 
 ```bash
-python3 -m venv /opt/yt-sabr
-/opt/yt-sabr/bin/pip install -U pip
-/opt/yt-sabr/bin/pip install \
-  "https://github.com/bashonly/yt-dlp/releases/download/sabr/yt-dlp.tar.gz" \
-  "bgutil-ytdlp-pot-provider==2.0.2" protobug==1.0.0
-/opt/yt-sabr/bin/yt-dlp --cookies /root/Bot-Download/cookies/youtube.txt \
-  --extractor-args "youtube:formats=duplicate;player-client=web;webpage-client=web" -F "<url>"
+scripts/install_youtube_sabr.sh                  # throwaway venv in /opt/yt-sabr
+scripts/install_youtube_sabr.sh --bot            # the bot venv, so the bot itself uses it
+scripts/install_youtube_sabr.sh --bot --remove   # back to the released build
 ```
 
-`protobug` is part of the `default` extra, so installing the source tarball alone leaves
-it out and yt-dlp warns `web client sabr formats will be skipped as protobug is not
-installed` — install it explicitly as above. Formats that work will show `sabr` in the
-`PROTO` column.
-
-To run the bot on that build (it calls yt-dlp as a library, so the build must live in the
-bot venv) and let it ask for the SABR formats without extra flags:
+Then test with the solver enabled:
 
 ```bash
-cd /root/Bot-Download && venv/bin/pip install --force-reinstall protobug==1.0.0 \
-  "https://github.com/bashonly/yt-dlp/releases/download/sabr/yt-dlp.tar.gz"
-# revert to the released build at any time
-# venv/bin/pip install --force-reinstall "yt-dlp[default]==2026.12.12"
+/opt/yt-sabr/bin/yt-dlp --remote-components ejs:github \
+  --cookies /root/Bot-Download/cookies/youtube.txt \
+  --extractor-args "youtube:formats=duplicate;player-client=web" -F "<url>"
 ```
+
+Rows with `sabr` in the `PROTO` column are exactly what the released yt-dlp cannot
+handle. On the OVH host this ended a `web`-only storyboard listing with a full ladder
+(`160`..`399` plus all audio tracks) and a real download. Three gotchas, all seen in
+practice:
+
+- `protobug` is only pulled in by the `default` extra; a bare tarball install makes
+  yt-dlp warn `web client sabr formats will be skipped as protobug is not installed`
+  and drop every SABR format. The script installs it and verifies SABR support.
+- `--remote-components ejs:github` is required on the `sabr` build, otherwise the `n`
+  challenge is not solved and yt-dlp says `n challenge solving failed: Some (or all)
+  formats may be missing` before discarding everything, SABR included.
+- Only the `web` client works on this IP: `mweb`, `tv`, `tv_simply` and `web_embedded`
+  answer `403` on the player API even with a valid session and token (`tv_simply` is
+  skipped outright because it does not accept cookies).
+
+For the bot, which calls yt-dlp as a library:
 
 ```env
 YTDLP_YOUTUBE_PLAYER_CLIENT=web
+YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS=
 YTDLP_YOUTUBE_EXTRACTOR_ARGS=formats=duplicate;player-client=web
+YTDLP_YOUTUBE_REMOTE_COMPONENTS=ejs:github
 ```
 
 `YTDLP_YOUTUBE_EXTRACTOR_ARGS` is passed straight to the youtube extractor (same syntax
 as `--extractor-args`, dashes or underscores, `;` between options) and is applied after
 `YTDLP_YOUTUBE_PLAYER_CLIENT`, so it can override it. `formats=duplicate` keeps the normal
 formats alongside the SABR ones, which means the bot still works if YouTube stops sending
-SABR-only responses. Treat this build as experimental: it is a moving PR, so keep the
-revert command above at hand and re-test after every update.
+SABR-only responses. Leaving the fallback clients empty is deliberate: the TV clients
+cannot download here and are only a way to get the session invalidated. Treat this build
+as experimental — it is a moving PR, so keep the `--remove` command at hand and re-test
+after every update.
 
 ### 3. If every client is refused
 
