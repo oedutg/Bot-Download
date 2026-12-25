@@ -344,14 +344,46 @@ class YouTubeMediaService:
 
     _resolve_downloaded_path = staticmethod(resolve_downloaded_path)
 
+    def _extract_info(self, url: str, ydl_opts: dict[str, Any]) -> Optional[dict[str, Any]]:
+        with self._youtube_dl_factory(ydl_opts) as ydl:
+            return ydl.extract_info(url, download=False)
+
+    @staticmethod
+    def _has_video_streams(info: Optional[dict[str, Any]]) -> bool:
+        formats = (info or {}).get("formats") or []
+        return any(fmt.get("vcodec") not in (None, "none") for fmt in formats)
+
+    def _extract_info_with_fallbacks(
+        self, url: str, ydl_opts: dict[str, Any]
+    ) -> Optional[dict[str, Any]]:
+        """Extract metadata, retrying with other clients when only storyboards exist.
+
+        `ignore_no_formats_error` keeps a refused extraction from raising, so without
+        this retry the caller receives an info dict with storyboards only and the
+        download has to fail once before the fallback clients are tried.
+        """
+        info = self._extract_info(url, ydl_opts)
+        if self._has_video_streams(info):
+            return info
+        fallback_opts = with_fallback_player_clients(ydl_opts)
+        if fallback_opts is None:
+            return info
+        clients = fallback_opts["extractor_args"]["youtube"]["player_client"]
+        logging.warning(
+            "YouTube metadata has no video formats: url=%s; retrying with player_client=%s",
+            url,
+            ",".join(clients),
+        )
+        fallback_info = self._extract_info(url, fallback_opts)
+        return fallback_info if self._has_video_streams(fallback_info) else info
+
     def get_youtube_video(self, url: str) -> Optional[dict[str, Any]]:
         try:
             ydl_opts = build_ytdlp_youtube_options(
                 skip_download=True,
                 ignore_no_formats_error=True,
             )
-            with self._youtube_dl_factory(ydl_opts) as ydl:
-                return ydl.extract_info(url, download=False)
+            return self._extract_info_with_fallbacks(url, ydl_opts)
         except Exception as exc:
             note_failure(exc)
             logging.error("Error fetching YouTube info: %s", exc)

@@ -308,3 +308,66 @@ def test_build_ytdlp_youtube_options_keeps_cookie_file_for_firefox(monkeypatch, 
         None,
     )
     assert options["cookiefile"] == str(cookies)
+
+
+def test_get_youtube_video_retries_when_metadata_has_no_streams(tmp_path, monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT", raising=False)
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS", raising=False)
+    seen_clients: list[list[str]] = []
+
+    class StoryboardOnlyYoutubeDL(FakeYoutubeDL):
+        def extract_info(self, url, download):
+            return {
+                "id": "abc123",
+                "title": "Storyboards only",
+                "webpage_url": url,
+                # Real YouTube storyboards: vcodec/acodec "none", protocol mhtml.
+                "formats": [
+                    {"format_id": "sb0", "ext": "mhtml", "protocol": "mhtml", "vcodec": "none", "acodec": "none"}
+                ],
+            }
+
+    def factory(options):
+        clients = options.get("extractor_args", {}).get("youtube", {}).get("player_client") or []
+        seen_clients.append(list(clients))
+        if not clients:
+            return StoryboardOnlyYoutubeDL(options)
+        return FakeYoutubeDL(
+            options,
+            extract_info_result={
+                "id": "abc123",
+                "title": "Recovered",
+                "webpage_url": "https://youtube.com/shorts/abc123",
+                "formats": [{"format_id": "18", "vcodec": "avc1", "acodec": "mp4a", "height": 360}],
+            },
+        )
+
+    service = _make_service(tmp_path, youtube_dl_factory=factory)
+
+    info = service.get_youtube_video("https://youtube.com/shorts/abc123")
+
+    assert info["title"] == "Recovered"
+    assert seen_clients == [[], ["tv_samsung", "visionos"]]
+
+
+def test_get_youtube_video_keeps_first_result_when_fallback_is_also_empty(tmp_path, monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT", raising=False)
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS", raising=False)
+
+    class StoryboardOnlyYoutubeDL(FakeYoutubeDL):
+        def extract_info(self, url, download):
+            return {
+                "id": "abc123",
+                "title": "Storyboards only",
+                "webpage_url": url,
+                # Real YouTube storyboards: vcodec/acodec "none", protocol mhtml.
+                "formats": [
+                    {"format_id": "sb0", "ext": "mhtml", "protocol": "mhtml", "vcodec": "none", "acodec": "none"}
+                ],
+            }
+
+    service = _make_service(tmp_path, youtube_dl_factory=lambda options: StoryboardOnlyYoutubeDL(options))
+
+    info = service.get_youtube_video("https://youtube.com/shorts/abc123")
+
+    assert info["title"] == "Storyboards only"

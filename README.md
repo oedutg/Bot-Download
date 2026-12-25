@@ -228,10 +228,14 @@ YTDLP_YOUTUBE_PLAYER_CLIENT=tv_samsung,visionos
 ```
 
 The bot also retries once with `YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS`
-(default `tv_samsung,visionos`) whenever yt-dlp extracted the video but produced no
-playable stream — the exact signature of this failure — so a single refused client
-no longer kills the download. Set the variable to an empty value to disable the retry,
-and restart the bot after changing it.
+(default `tv_samsung,visionos`) whenever extraction returns storyboards instead of
+streams — the exact signature of this failure. The retry happens twice: on the metadata
+step (`YouTube metadata has no video formats ... retrying with player_client=...`) and,
+if the first client still fails, on the download itself. Set the variable to an empty
+value to disable both retries, and restart the bot after changing it.
+
+Because the metadata step may now run twice, raise `YTDLP_YOUTUBE_INFO_TIMEOUT_SECONDS`
+(default `45`) if a slow extraction hits the timeout.
 
 ### 3. If every client is refused
 
