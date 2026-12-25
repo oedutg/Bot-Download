@@ -478,3 +478,37 @@ async def test_make_video_or_document_senders_sends_downloaded_video(monkeypatch
     assert isinstance(kwargs["video"], FSInputFile)
     assert kwargs["width"] == 640
     assert kwargs["height"] == 360
+
+
+def test_reply_to_source_kwargs_uses_the_triggering_message():
+    assert delivery.reply_to_source_kwargs(SimpleNamespace(message_id=99)) == {
+        "reply_to_message_id": 99,
+        "allow_sending_without_reply": True,
+    }
+
+
+def test_reply_to_source_kwargs_degrades_when_the_message_id_is_unknown():
+    assert delivery.reply_to_source_kwargs(SimpleNamespace()) == {
+        "allow_sending_without_reply": True
+    }
+
+
+@pytest.mark.asyncio
+async def test_make_video_or_document_senders_replies_to_the_link_message():
+    message = _make_sender_message()
+    message.message_id = 4242
+    send_cached, send_downloaded, _extract_file_id = delivery.make_video_or_document_senders(
+        message,
+        caption="caption",
+        reply_markup_fn=lambda: None,
+        as_document=False,
+        cached_log_label="YouTube video",
+        cached_log_url="https://www.youtube.com/watch?v=abc123",
+    )
+
+    await send_cached("cached-file-id")
+
+    kwargs = message.answer_video.await_args.kwargs
+    assert kwargs["reply_to_message_id"] == 4242
+    # A moderation bot may delete the link message first; the send must survive that.
+    assert kwargs["allow_sending_without_reply"] is True

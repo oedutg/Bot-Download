@@ -239,6 +239,18 @@ async def send_audio_with_thumbnail(
             Path(embedded_audio_path).unlink(missing_ok=True)
 
 
+def reply_to_source_kwargs(message: types.Message) -> dict[str, Any]:
+    """Reply to the message that carried the link, without breaking delivery.
+
+    `allow_sending_without_reply` keeps the send working when the original message
+    is gone (anti-spam bots in groups delete links), so the reply is best-effort.
+    """
+    message_id = getattr(message, "message_id", None)
+    if message_id is None:
+        return {"allow_sending_without_reply": True}
+    return {"reply_to_message_id": message_id, "allow_sending_without_reply": True}
+
+
 def make_video_or_document_senders(
     message: types.Message,
     *,
@@ -269,7 +281,7 @@ def make_video_or_document_senders(
             if as_document:
                 return await message.answer_document(
                     document=file_id,
-                    allow_sending_without_reply=True,
+                    **reply_to_source_kwargs(message),
                     caption=caption,
                     reply_markup=reply_markup_fn(),
                     parse_mode=parse_mode or "HTML",
@@ -277,7 +289,7 @@ def make_video_or_document_senders(
                 )
             return await message.answer_video(
                 video=file_id,
-                allow_sending_without_reply=True,
+                **reply_to_source_kwargs(message),
                 caption=caption,
                 reply_markup=reply_markup_fn(),
                 parse_mode=parse_mode or "HTML",
@@ -289,7 +301,7 @@ def make_video_or_document_senders(
         if as_document:
             return await message.answer_document(
                 document=FSInputFile(path),
-                allow_sending_without_reply=True,
+                **reply_to_source_kwargs(message),
                 caption=caption,
                 reply_markup=reply_markup_fn(),
                 parse_mode=parse_mode or "HTML",
@@ -299,7 +311,7 @@ def make_video_or_document_senders(
         try:
             return await message.answer_video(
                 video=FSInputFile(path),
-                allow_sending_without_reply=True,
+                **reply_to_source_kwargs(message),
                 caption=caption,
                 reply_markup=reply_markup_fn(),
                 parse_mode=parse_mode or "HTML",
