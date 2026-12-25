@@ -40,6 +40,7 @@ def test_split_profile_keeps_absolute_profile_paths():
 
 
 def test_resolve_profile_uses_the_bot_firefox_settings(monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_COOKIES_FROM_BROWSER", raising=False)
     monkeypatch.setenv("YOUTUBE_FIREFOX_PROFILE", "/tmp/youtube-profile")
     monkeypatch.setenv("MEDIA_FIREFOX_PROFILE", "/tmp/shared-profile")
 
@@ -47,15 +48,36 @@ def test_resolve_profile_uses_the_bot_firefox_settings(monkeypatch):
 
 
 def test_resolve_profile_falls_back_to_the_shared_profile(monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_COOKIES_FROM_BROWSER", raising=False)
     monkeypatch.delenv("YOUTUBE_FIREFOX_PROFILE", raising=False)
     monkeypatch.setenv("MEDIA_FIREFOX_PROFILE", "/tmp/shared-profile")
 
     assert export.resolve_profile(None) == "firefox:/tmp/shared-profile"
 
 
-def test_resolve_profile_requires_a_profile(monkeypatch):
+def test_resolve_profile_reuses_the_configured_browser_spec(monkeypatch):
+    monkeypatch.setenv(
+        "YTDLP_YOUTUBE_COOKIES_FROM_BROWSER",
+        "firefox:/home/firefoxbot/.config/mozilla/firefox/p2u2gipq.default-release",
+    )
     monkeypatch.delenv("YOUTUBE_FIREFOX_PROFILE", raising=False)
     monkeypatch.delenv("MEDIA_FIREFOX_PROFILE", raising=False)
+
+    assert export.resolve_profile(None) == (
+        "firefox:/home/firefoxbot/.config/mozilla/firefox/p2u2gipq.default-release"
+    )
+
+
+def test_resolve_profile_accepts_a_bare_path_argument(monkeypatch):
+    for name in export.PROFILE_ENV_ORDER:
+        monkeypatch.delenv(name, raising=False)
+
+    assert export.resolve_profile("/tmp/some-profile") == "firefox:/tmp/some-profile"
+
+
+def test_resolve_profile_requires_a_profile(monkeypatch):
+    for name in export.PROFILE_ENV_ORDER:
+        monkeypatch.delenv(name, raising=False)
 
     with pytest.raises(SystemExit):
         export.resolve_profile(None)

@@ -208,6 +208,10 @@ venv/bin/python scripts/export_youtube_cookies.py \
 venv/bin/python scripts/export_youtube_cookies.py --if-needed
 ```
 
+The script reads `.env`, so `--if-needed` picks the profile from
+`YTDLP_YOUTUBE_COOKIES_FROM_BROWSER`, then `YOUTUBE_FIREFOX_PROFILE`, then
+`MEDIA_FIREFOX_PROFILE` — no flags needed in cron.
+
 ```env
 YTDLP_YOUTUBE_COOKIES_FILE=cookies/youtube.txt
 #YTDLP_YOUTUBE_COOKIES_FROM_BROWSER=

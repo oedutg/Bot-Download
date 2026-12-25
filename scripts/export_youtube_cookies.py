@@ -59,21 +59,40 @@ class QuietLogger:
         self.warnings.append(str(message))
 
 
+PROFILE_ENV_ORDER = (
+    "YTDLP_YOUTUBE_COOKIES_FROM_BROWSER",
+    "YOUTUBE_FIREFOX_PROFILE",
+    "MEDIA_FIREFOX_PROFILE",
+)
+
+
+def load_env() -> None:
+    """Load the bot's .env so `--if-needed` works from cron without extra flags."""
+    try:
+        from dotenv import load_dotenv
+    except ModuleNotFoundError:  # pragma: no cover - dotenv ships with the bot
+        return
+    for candidate in (Path.cwd() / ".env", REPO_ROOT / ".env"):
+        if candidate.is_file():
+            load_dotenv(candidate, override=False)
+            return
+
+
 def resolve_profile(value: Optional[str]) -> str:
-    """Return `browser:/path`, falling back to the bot's own Firefox settings."""
+    """Return `browser:/path`, falling back to the bot's own browser settings."""
     candidate = (value or "").strip()
-    if not candidate:
-        for env_name in ("YOUTUBE_FIREFOX_PROFILE", "MEDIA_FIREFOX_PROFILE"):
-            env_value = (os.getenv(env_name) or "").strip()
-            if env_value:
-                candidate = f"firefox:{env_value}"
-                break
-    if not candidate:
-        raise SystemExit(
-            "no browser profile given; use --profile firefox:/path/to/profile "
-            "or set YOUTUBE_FIREFOX_PROFILE"
-        )
-    return candidate
+    if candidate:
+        return candidate if ":" in candidate else f"firefox:{candidate}"
+    for env_name in PROFILE_ENV_ORDER:
+        env_value = (os.getenv(env_name) or "").strip()
+        if not env_value:
+            continue
+        # YTDLP_YOUTUBE_COOKIES_FROM_BROWSER already carries "browser:profile".
+        return env_value if ":" in env_value else f"firefox:{env_value}"
+    raise SystemExit(
+        "no browser profile given; use --profile firefox:/path/to/profile, or set one of "
+        f"{', '.join(PROFILE_ENV_ORDER)} in .env"
+    )
 
 
 def split_profile(value: str) -> tuple[str, Optional[str]]:
@@ -172,6 +191,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Iterable[str] | None = None) -> int:
     args = build_parser().parse_args(list(argv) if argv is not None else None)
+    load_env()
     out_path = Path(args.out)
     if not out_path.is_absolute():
         out_path = (Path.cwd() / out_path).resolve()
