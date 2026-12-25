@@ -486,6 +486,23 @@ venv/bin/yt-dlp --remote-components ejs:github \
 The last command must print a number greater than zero. If `--check` says "the SABR
 downloader is missing", the venv is on a released yt-dlp without SABR support.
 
+The nightly `yt-dlp-auto-bump` workflow no longer proposes a released build on its own:
+the bump only runs when it is dispatched with `bump=true` (or when the repository
+variable `YTDLP_AUTO_BUMP` is `true`). The pin in `requirements.txt` describes CI, not
+this host — here the build comes from the script above.
+
+Nothing is lost if the build is replaced by accident: the code of the bot lives in git,
+and the venv can be restored from a tarball. To keep such a rollback at hand:
+
+```bash
+SP=$(venv/bin/python -c "import sysconfig; print(sysconfig.get_paths()['purelib'])")
+( cd "$SP" && tar czf /root/ytdlp-sabr-backup-$(date +%F).tgz \
+    yt_dlp yt_dlp-*.*info yt_dlp_ejs yt_dlp_ejs-*.*info yt_dlp_plugins protobug protobug-*.*info )
+tar tzf /root/ytdlp-sabr-backup-$(date +%F).tgz | grep -cE "\.(dist|egg)-info/(METADATA|PKG-INFO)$"  # 3
+```
+
+Restore with `systemctl stop`, `tar xzf <backup> -C "$SP"`, `systemctl start`.
+
 When [PR #13515](https://github.com/yt-dlp/yt-dlp/pull/13515) lands in a release, drop the
 fork for good: `scripts/install_youtube_sabr.sh --bot --remove` and
 `venv/bin/pip install -U "yt-dlp[default]"`, then re-test. Keep
@@ -521,8 +538,12 @@ after every update.
   tests this in seconds; a proxy works too (`--proxy`). Note that a VPN exit is not
   automatically better: in practice the VPN exit asked for a signed-in session for
   *every* client while the plain host IP worked, so test instead of assuming.
-- **Update yt-dlp**: `venv/bin/pip install -U "yt-dlp[default]"` (or the nightly with
-  `--pre`); YouTube's anti-bot behaviour changes weekly and the extractor is updated constantly.
+- **Update yt-dlp**: on this host that is **never** `pip install -U yt-dlp` — the venv
+  runs the SABR build, and upgrading from PyPI silently replaces it with the released
+  extractor, so the storyboards come back. Update with
+  `scripts/install_youtube_sabr.sh --bot --check`, then `--bot`, `systemctl restart`,
+  and prove it with `-F "<url>" | grep -cE sabr` > 0 (see "Updating the build").
+  YouTube's anti-bot behaviour changes weekly, so check monthly.
 - **PO Token provider**: install `bgutil-ytdlp-pot-provider` (its generator sidecar must
   also run) and test the `web` client. Without a provider, `web`, `mweb`, `ios` and
   `web_embedded` all fail; with one, yt-dlp may still only expose SABR-only formats,
