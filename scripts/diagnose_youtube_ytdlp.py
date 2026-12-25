@@ -81,6 +81,18 @@ class CaptureLogger:
         return [name for name, needles in MARKERS.items() if any(n in haystack for n in needles)]
 
 
+def load_env() -> None:
+    """Mirror the bot: read .env before probing, so the sweep matches production."""
+    try:
+        from dotenv import load_dotenv
+    except ModuleNotFoundError:  # pragma: no cover - dotenv ships with the bot
+        return
+    for candidate in (Path.cwd() / ".env", REPO_ROOT / ".env"):
+        if candidate.is_file():
+            load_dotenv(candidate, override=False)
+            return
+
+
 def _split(value: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in value.replace(";", ",").split(",") if item.strip())
 
@@ -376,9 +388,17 @@ def _check_impersonate(args: argparse.Namespace) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    load_env()
     _maybe_reexec_in_netns(args)
     _check_impersonate(args)
     print(f"yt-dlp {yt_dlp.version.__version__} | python {sys.version.split()[0]} | netns {args.netns or '-'}")
+    print(
+        "bot .env: "
+        f"player_client={os.getenv('YTDLP_YOUTUBE_PLAYER_CLIENT') or '-'} | "
+        f"cookies_file={os.getenv('YTDLP_YOUTUBE_COOKIES_FILE') or '-'} | "
+        f"cookies_from_browser={os.getenv('YTDLP_YOUTUBE_COOKIES_FROM_BROWSER') or '-'} | "
+        f"pot_base_url={os.getenv('YTDLP_YOUTUBE_POT_BASE_URL') or '-'}"
+    )
     print(f"{'cookies':>7} | {'player_client':<20} | {'result':<68} | time")
     print("-" * 116)
     results, diagnostics = _run_matrix(args.urls, args)
