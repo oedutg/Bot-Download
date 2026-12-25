@@ -359,6 +359,64 @@ yt-dlp cannot download yet — try another client. If the provider is unreachabl
 `systemctl status bgutil-pot-provider` (or `docker logs bgutil-provider`), and check
 that `canvas` compiled when you used the node backend.
 
+### 2c. When a valid session still returns only storyboards (SABR)
+
+Signature, in this order: the jar has a live session (`LOGIN_INFO=True`, and
+`scripts/export_youtube_cookies.py` prints `validation: ok`), the PO Token provider is
+healthy (`[pot:bgutil:http] Generating a gvs PO Token`), and yet `web`, `mweb` and
+`default` return nothing but `sb0..sb3 mhtml`, or only the progressive `18` on a video
+that normally has DASH formats. That is not a cookie or IP problem: YouTube answered
+with a **SABR-only** player response, and stable yt-dlp has no SABR downloader.
+
+Confirm it in one step (the dump also contains tokens, delete the directory afterwards):
+
+```bash
+mkdir -p /tmp/ytp && cd /tmp/ytp && rm -f * && \
+  /root/Bot-Download/venv/bin/yt-dlp --cookies /root/Bot-Download/cookies/youtube.txt \
+  --extractor-args "youtube:player_client=web" --write-pages -F "<url>" >/dev/null 2>&1
+grep -rl "serverAbrStreamingUrl" .
+```
+
+The fix is the in-review SABR downloader ([yt-dlp PR #13515](https://github.com/yt-dlp/yt-dlp/pull/13515)),
+published as the `sabr` build. Test it in a throwaway venv first:
+
+```bash
+python3 -m venv /opt/yt-sabr
+/opt/yt-sabr/bin/pip install -U pip
+/opt/yt-sabr/bin/pip install \
+  "https://github.com/bashonly/yt-dlp/releases/download/sabr/yt-dlp.tar.gz" \
+  "bgutil-ytdlp-pot-provider==2.0.2" protobug==1.0.0
+/opt/yt-sabr/bin/yt-dlp --cookies /root/Bot-Download/cookies/youtube.txt \
+  --extractor-args "youtube:formats=duplicate;player-client=web;webpage-client=web" -F "<url>"
+```
+
+`protobug` is part of the `default` extra, so installing the source tarball alone leaves
+it out and yt-dlp warns `web client sabr formats will be skipped as protobug is not
+installed` — install it explicitly as above. Formats that work will show `sabr` in the
+`PROTO` column.
+
+To run the bot on that build (it calls yt-dlp as a library, so the build must live in the
+bot venv) and let it ask for the SABR formats without extra flags:
+
+```bash
+cd /root/Bot-Download && venv/bin/pip install --force-reinstall protobug==1.0.0 \
+  "https://github.com/bashonly/yt-dlp/releases/download/sabr/yt-dlp.tar.gz"
+# revert to the released build at any time
+# venv/bin/pip install --force-reinstall "yt-dlp[default]==2026.12.12"
+```
+
+```env
+YTDLP_YOUTUBE_PLAYER_CLIENT=web
+YTDLP_YOUTUBE_EXTRACTOR_ARGS=formats=duplicate;player-client=web
+```
+
+`YTDLP_YOUTUBE_EXTRACTOR_ARGS` is passed straight to the youtube extractor (same syntax
+as `--extractor-args`, dashes or underscores, `;` between options) and is applied after
+`YTDLP_YOUTUBE_PLAYER_CLIENT`, so it can override it. `formats=duplicate` keeps the normal
+formats alongside the SABR ones, which means the bot still works if YouTube stops sending
+SABR-only responses. Treat this build as experimental: it is a moving PR, so keep the
+revert command above at hand and re-test after every update.
+
 ### 3. If every client is refused
 
 - **Old yt-dlp first**: a `403` on the player API is often just a stale extractor.

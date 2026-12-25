@@ -399,3 +399,23 @@ def test_build_ytdlp_youtube_options_passes_the_pot_provider_url(monkeypatch):
     assert options["extractor_args"] == {
         "youtubepot-bgutilhttp": {"base_url": ["http://127.0.0.1:4417"]}
     }
+
+
+def test_build_options_reads_extra_extractor_args(monkeypatch):
+    monkeypatch.setenv("YTDLP_YOUTUBE_EXTRACTOR_ARGS", "formats=duplicate;player-client=web")
+
+    options = build_ytdlp_youtube_options()
+
+    assert options["extractor_args"]["youtube"] == {
+        "formats": ["duplicate"],
+        "player_client": ["web"],
+    }
+
+
+def test_extra_extractor_args_override_the_player_client_variable(monkeypatch):
+    monkeypatch.setenv("YTDLP_YOUTUBE_PLAYER_CLIENT", "default")
+    monkeypatch.setenv("YTDLP_YOUTUBE_EXTRACTOR_ARGS", "player_client=web,mweb")
+
+    options = build_ytdlp_youtube_options()
+
+    assert options["extractor_args"]["youtube"]["player_client"] == ["web", "mweb"]

@@ -52,6 +52,9 @@ DEFAULT_YOUTUBE_COOKIES_FILE = os.path.join(BASE_DIR, "cookies", "youtube.txt")
 
 PLAYER_CLIENT_ENV = "YTDLP_YOUTUBE_PLAYER_CLIENT"
 PLAYER_CLIENT_FALLBACKS_ENV = "YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS"
+# Extra `--extractor-args` for the youtube extractor, e.g. `formats=duplicate` to also
+# expose SABR formats (needs a SABR-capable yt-dlp build) or `player_client=web,mweb`.
+EXTRACTOR_ARGS_ENV = "YTDLP_YOUTUBE_EXTRACTOR_ARGS"
 # YouTube requires a GVS PO Token for every logged-in and for most logged-out
 # clients; `tv_samsung` and `visionos` are the only clients that currently work
 # without one, so they are the safe retry when extraction returns no streams.
@@ -111,6 +114,23 @@ def _cookies_merge_enabled() -> bool:
     """Opt-in to merging the browser jar with a cookie file."""
     value = os.getenv("YTDLP_YOUTUBE_COOKIES_MERGE", "")
     return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_extractor_args(value: str) -> dict[str, list[str]]:
+    """Parse `key=value;key=value` exactly like yt-dlp's --extractor-args option."""
+    parsed: dict[str, list[str]] = {}
+    for chunk in value.split(";"):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        key, separator, raw = chunk.partition("=")
+        # The CLI lowercases the key and turns dashes into underscores; doing the same
+        # here keeps one string valid in both .env and the command line.
+        key = key.strip().lower().replace("-", "_")
+        if not key:
+            continue
+        parsed[key] = _split_env_list(raw) if separator and raw.strip() else []
+    return parsed
 
 
 def _configured_player_clients() -> list[str]:
@@ -218,6 +238,12 @@ def build_ytdlp_youtube_options(**overrides: Any) -> dict[str, Any]:
     po_token = os.getenv("YTDLP_YOUTUBE_PO_TOKEN")
     if po_token and po_token.strip():
         extractor_args.setdefault("youtube", {})["po_token"] = _split_env_list(po_token)
+
+    # Escape hatch for anything the named variables above do not cover (SABR formats,
+    # webpage_client, sabr_log_level, ...). Applied last so it can override them.
+    extra_extractor_args = os.getenv(EXTRACTOR_ARGS_ENV)
+    if extra_extractor_args and extra_extractor_args.strip():
+        extractor_args.setdefault("youtube", {}).update(_parse_extractor_args(extra_extractor_args))
 
     # A PO Token provider listening on a non-default address (see scripts/setup_youtube_pot.sh).
     pot_base_url = os.getenv("YTDLP_YOUTUBE_POT_BASE_URL")
