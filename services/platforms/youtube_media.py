@@ -1,6 +1,7 @@
 from utils.download_errors import download_attempt, note_failure
 from services.platforms.firefox_cookies import firefox_ytdlp_options
 import asyncio
+import copy
 import glob
 import os
 import re
@@ -10,6 +11,7 @@ from typing import Any, Awaitable, Callable, Optional
 from services.logger import logger as logging
 from services.media.artist_names import normalize_artist_names
 from services.platforms.ytdlp_helpers import (
+    cookie_file_guard,
     mp3_extract_postprocessors,
     resolve_downloaded_path,
     run_ytdlp_download,
@@ -48,6 +50,21 @@ YTDLP_SPEED_OPTS: dict[str, Any] = {
 
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 DEFAULT_YOUTUBE_COOKIES_FILE = os.path.join(BASE_DIR, "cookies", "youtube.txt")
+
+PLAYER_CLIENT_ENV = "YTDLP_YOUTUBE_PLAYER_CLIENT"
+PLAYER_CLIENT_FALLBACKS_ENV = "YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS"
+# Extra `--extractor-args` for the youtube extractor, e.g. `formats=duplicate` to also
+# expose SABR formats (needs a SABR-capable yt-dlp build) or `player_client=web,mweb`.
+EXTRACTOR_ARGS_ENV = "YTDLP_YOUTUBE_EXTRACTOR_ARGS"
+# YouTube requires a GVS PO Token for every logged-in and for most logged-out
+# clients; `tv_samsung` and `visionos` are the only clients that currently work
+# without one, so they are the safe retry when extraction returns no streams.
+DEFAULT_PLAYER_CLIENT_FALLBACKS = ("tv_samsung", "visionos")
+_MISSING_FORMAT_MARKERS = (
+    "requested format is not available",
+    "no video formats found",
+    "only images are available",
+)
 
 
 def _read_float_env(name: str) -> Optional[float]:
@@ -94,6 +111,66 @@ def _parse_cookies_from_browser(value: str) -> tuple[str, Optional[str], Optiona
     return browser_name.lower(), profile, keyring.upper() if keyring else None, container
 
 
+def _cookies_merge_enabled() -> bool:
+    """Opt-in to merging the browser jar with a cookie file."""
+    value = os.getenv("YTDLP_YOUTUBE_COOKIES_MERGE", "")
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_extractor_args(value: str) -> dict[str, list[str]]:
+    """Parse `key=value;key=value` exactly like yt-dlp's --extractor-args option."""
+    parsed: dict[str, list[str]] = {}
+    for chunk in value.split(";"):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        key, separator, raw = chunk.partition("=")
+        # The CLI lowercases the key and turns dashes into underscores; doing the same
+        # here keeps one string valid in both .env and the command line.
+        key = key.strip().lower().replace("-", "_")
+        if not key:
+            continue
+        parsed[key] = _split_env_list(raw) if separator and raw.strip() else []
+    return parsed
+
+
+def _configured_player_clients() -> list[str]:
+    """Return the player clients requested through the environment, if any."""
+    value = os.getenv(PLAYER_CLIENT_ENV)
+    return _split_env_list(value) if value and value.strip() else []
+
+
+def _fallback_player_clients() -> list[str]:
+    """Player clients used when the primary extraction yields no playable stream.
+
+    An explicitly empty value (for example `YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS=` in
+    `.env`) disables the retry.
+    """
+    value = os.getenv(PLAYER_CLIENT_FALLBACKS_ENV)
+    if value is None:
+        return list(DEFAULT_PLAYER_CLIENT_FALLBACKS)
+    return _split_env_list(value)
+
+
+def is_missing_formats_error(error: BaseException | str) -> bool:
+    """True when yt-dlp extracted the video but no usable audio/video stream."""
+    text = str(error or "").lower()
+    return any(marker in text for marker in _MISSING_FORMAT_MARKERS)
+
+
+def with_fallback_player_clients(ydl_opts: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Copy `ydl_opts` with the fallback player clients applied, or None if useless."""
+    clients = _fallback_player_clients()
+    if not clients:
+        return None
+    current = ydl_opts.get("extractor_args", {}).get("youtube", {}).get("player_client") or []
+    if list(current) == clients:
+        return None
+    fallback_opts = copy.deepcopy(ydl_opts)
+    fallback_opts.setdefault("extractor_args", {}).setdefault("youtube", {})["player_client"] = clients
+    return fallback_opts
+
+
 def build_ytdlp_youtube_options(**overrides: Any) -> dict[str, Any]:
     options = {**YTDLP_SPEED_OPTS}
     sleep_requests = _read_float_env("YTDLP_YOUTUBE_SLEEP_REQUESTS_SECONDS")
@@ -114,12 +191,38 @@ def build_ytdlp_youtube_options(**overrides: Any) -> dict[str, Any]:
 
     cookies_from_browser = os.getenv("YTDLP_YOUTUBE_COOKIES_FROM_BROWSER")
     if cookies_from_browser and cookies_from_browser.strip():
+        browser_spec = None
         try:
-            options["cookiesfrombrowser"] = _parse_cookies_from_browser(cookies_from_browser)
-            if options["cookiesfrombrowser"][0] == "chrome":
-                options.pop("cookiefile", None)
+            browser_spec = _parse_cookies_from_browser(cookies_from_browser)
+            options["cookiesfrombrowser"] = browser_spec
         except ValueError as exc:
             logging.warning("Ignoring %s", exc)
+
+        if browser_spec is not None:
+            if browser_spec[0] == "chrome":
+                # Chrome cookies need the profile keyring; on a server this usually
+                # yields an empty jar, and mixing it with a cookie file hid the issue.
+                logging.warning(
+                    "YTDLP_YOUTUBE_COOKIES_FROM_BROWSER uses Chrome, which needs the profile keyring; "
+                    "prefer a Firefox profile (firefox:/path) or an exported cookies.txt"
+                )
+            cookie_file = options.get("cookiefile")
+            if cookie_file and not _cookies_merge_enabled():
+                # yt-dlp writes the merged jar back into the cookie file, and mixing a
+                # live browser session with an exported file makes YouTube answer
+                # "the provided cookies are no longer valid" / LOGIN_REQUIRED.
+                options.pop("cookiefile", None)
+                logging.info(
+                    "Using browser cookies only; ignoring YTDLP_YOUTUBE_COOKIES_FILE=%s "
+                    "(set YTDLP_YOUTUBE_COOKIES_MERGE=1 to merge both jars)",
+                    cookie_file,
+                )
+            elif cookie_file:
+                logging.info(
+                    "Merging YTDLP_YOUTUBE_COOKIES_FILE=%s with the browser jar "
+                    "(YTDLP_YOUTUBE_COOKIES_MERGE is enabled)",
+                    cookie_file,
+                )
 
     # Preserve the existing explicit browser configuration when supplied.
     if not (cookies_from_browser and cookies_from_browser.strip()):
@@ -129,15 +232,24 @@ def build_ytdlp_youtube_options(**overrides: Any) -> dict[str, Any]:
             options.update(profile_options)
 
     extractor_args: dict[str, dict[str, list[str]]] = {}
-    player_client = os.getenv("YTDLP_YOUTUBE_PLAYER_CLIENT")
-    if player_client and player_client.strip():
-        extractor_args.setdefault("youtube", {})["player_client"] = _split_env_list(player_client)
-    else:
-        extractor_args.setdefault("youtube", {})["player_client"] = ["ios", "web_embedded", "mweb"]
+    player_client = _configured_player_clients()
+    if player_client:
+        extractor_args.setdefault("youtube", {})["player_client"] = player_client
 
     po_token = os.getenv("YTDLP_YOUTUBE_PO_TOKEN")
     if po_token and po_token.strip():
         extractor_args.setdefault("youtube", {})["po_token"] = _split_env_list(po_token)
+
+    # Escape hatch for anything the named variables above do not cover (SABR formats,
+    # webpage_client, sabr_log_level, ...). Applied last so it can override them.
+    extra_extractor_args = os.getenv(EXTRACTOR_ARGS_ENV)
+    if extra_extractor_args and extra_extractor_args.strip():
+        extractor_args.setdefault("youtube", {}).update(_parse_extractor_args(extra_extractor_args))
+
+    # A PO Token provider listening on a non-default address (see scripts/setup_youtube_pot.sh).
+    pot_base_url = os.getenv("YTDLP_YOUTUBE_POT_BASE_URL")
+    if pot_base_url and pot_base_url.strip():
+        extractor_args.setdefault("youtubepot-bgutilhttp", {})["base_url"] = [pot_base_url.strip()]
 
     options["extractor_args"] = extractor_args
 
@@ -258,7 +370,67 @@ class YouTubeMediaService:
     def _run_ytdlp_download(self, url: str, ydl_opts: dict[str, Any]) -> None:
         run_ytdlp_download(self._youtube_dl_factory, url, ydl_opts)
 
+    def _run_ytdlp_download_with_fallbacks(self, url: str, ydl_opts: dict[str, Any]) -> None:
+        """Download, retrying once with different player clients on "no formats".
+
+        When YouTube answers the player API with HTTP 403 (or forces SABR only), the
+        extractor still succeeds but exposes only storyboards, so yt-dlp raises
+        `Requested format is not available`. That failure is client/IP specific, so a
+        single retry with clients that do not need a PO Token usually recovers.
+        """
+        try:
+            self._run_ytdlp_download(url, ydl_opts)
+            return
+        except Exception as exc:
+            fallback_opts = (
+                with_fallback_player_clients(ydl_opts) if is_missing_formats_error(exc) else None
+            )
+            if fallback_opts is None:
+                raise
+            clients = fallback_opts["extractor_args"]["youtube"]["player_client"]
+            logging.warning(
+                "yt-dlp found no playable formats: url=%s error=%s; retrying with player_client=%s",
+                url,
+                exc,
+                ",".join(clients),
+            )
+        self._run_ytdlp_download(url, fallback_opts)
+
     _resolve_downloaded_path = staticmethod(resolve_downloaded_path)
+
+    def _extract_info(self, url: str, ydl_opts: dict[str, Any]) -> Optional[dict[str, Any]]:
+        with cookie_file_guard(ydl_opts):
+            with self._youtube_dl_factory(ydl_opts) as ydl:
+                return ydl.extract_info(url, download=False)
+
+    @staticmethod
+    def _has_video_streams(info: Optional[dict[str, Any]]) -> bool:
+        formats = (info or {}).get("formats") or []
+        return any(fmt.get("vcodec") not in (None, "none") for fmt in formats)
+
+    def _extract_info_with_fallbacks(
+        self, url: str, ydl_opts: dict[str, Any]
+    ) -> Optional[dict[str, Any]]:
+        """Extract metadata, retrying with other clients when only storyboards exist.
+
+        `ignore_no_formats_error` keeps a refused extraction from raising, so without
+        this retry the caller receives an info dict with storyboards only and the
+        download has to fail once before the fallback clients are tried.
+        """
+        info = self._extract_info(url, ydl_opts)
+        if self._has_video_streams(info):
+            return info
+        fallback_opts = with_fallback_player_clients(ydl_opts)
+        if fallback_opts is None:
+            return info
+        clients = fallback_opts["extractor_args"]["youtube"]["player_client"]
+        logging.warning(
+            "YouTube metadata has no video formats: url=%s; retrying with player_client=%s",
+            url,
+            ",".join(clients),
+        )
+        fallback_info = self._extract_info(url, fallback_opts)
+        return fallback_info if self._has_video_streams(fallback_info) else info
 
     def get_youtube_video(self, url: str) -> Optional[dict[str, Any]]:
         try:
@@ -266,8 +438,7 @@ class YouTubeMediaService:
                 skip_download=True,
                 ignore_no_formats_error=True,
             )
-            with self._youtube_dl_factory(ydl_opts) as ydl:
-                return ydl.extract_info(url, download=False)
+            return self._extract_info_with_fallbacks(url, ydl_opts)
         except Exception as exc:
             note_failure(exc)
             logging.error("Error fetching YouTube info: %s", exc)
@@ -283,9 +454,10 @@ class YouTubeMediaService:
                 playlistend=1,
                 noplaylist=False,
             )
-            with self._youtube_dl_factory(ydl_opts) as ydl:
-                search = ydl.extract_info(f"ytsearch1:{query}", download=False)
-                entries = (search or {}).get("entries") or []
+            with cookie_file_guard(ydl_opts):
+                with self._youtube_dl_factory(ydl_opts) as ydl:
+                    search = ydl.extract_info(f"ytsearch1:{query}", download=False)
+            entries = (search or {}).get("entries") or []
             if not entries:
                 return None
             candidate = entries[0] or {}
@@ -368,7 +540,7 @@ class YouTubeMediaService:
             merge_output_format="mp4",
         )
         try:
-            await asyncio.to_thread(self._run_ytdlp_download, url, ydl_opts)
+            await asyncio.to_thread(self._run_ytdlp_download_with_fallbacks, url, ydl_opts)
             resolved_path = self._resolve_downloaded_path(out_path)
             logging.info("yt-dlp fallback succeeded: url=%s path=%s", url, resolved_path)
             return resolved_path
@@ -415,7 +587,7 @@ class YouTubeMediaService:
 
         start = time.monotonic()
         try:
-            await asyncio.to_thread(self._run_ytdlp_download, url, ydl_opts)
+            await asyncio.to_thread(self._run_ytdlp_download_with_fallbacks, url, ydl_opts)
             resolved_path = self._resolve_downloaded_path(out_path)
             elapsed = time.monotonic() - start
             metrics = DownloadMetrics(
@@ -451,15 +623,14 @@ class YouTubeMediaService:
             postprocessors=mp3_extract_postprocessors(),
             merge_output_format="mp3",
         )
-        # Let yt-dlp choose audio clients unless explicitly configured.
-        if not os.getenv("YTDLP_YOUTUBE_PLAYER_CLIENT", "").strip():
-            ydl_opts.get("extractor_args", {}).get("youtube", {}).pop("player_client", None)
+        # `build_ytdlp_youtube_options` only sets player_client when the operator
+        # configured it, so yt-dlp keeps choosing the audio clients by itself.
 
         if max_filesize is not None:
             ydl_opts["max_filesize"] = int(max_filesize)
         start = time.monotonic()
         try:
-            await asyncio.to_thread(self._run_ytdlp_download, url, ydl_opts)
+            await asyncio.to_thread(self._run_ytdlp_download_with_fallbacks, url, ydl_opts)
             elapsed = time.monotonic() - start
             resolved_path = final_path if os.path.exists(final_path) else None
             if not resolved_path:

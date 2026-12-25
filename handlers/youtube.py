@@ -1,4 +1,10 @@
-from utils.download_errors import best_failure, close_failure_context, failure_context, note_failure
+from utils.download_errors import (
+    best_failure,
+    close_failure_context,
+    failure_context,
+    note_failure,
+    should_retry_download,
+)
 from i18n import t as _t
 from services.settings import resolve_video_quality_format
 import secrets
@@ -250,7 +256,7 @@ async def _download_youtube_media(
                     on_progress=on_progress,
                 ),
                 attempts=3,
-                should_retry_result=lambda result: result is None,
+                should_retry_result=lambda result: result is None and should_retry_download(),
                 on_retry=on_retry_download,
             ),
             timeout=900.0,
@@ -654,7 +660,7 @@ async def download_music(message: types.Message, direct_url: Optional[str] = Non
                 ),
                 attempts=3,
                 delay_seconds=2.0,
-                should_retry_result=lambda result: result is None,
+                should_retry_result=lambda result: result is None and should_retry_download(),
                 on_retry=on_retry_download,
             )
 
@@ -823,7 +829,7 @@ async def download_youtube_mp3_callback(call: types.CallbackQuery):
                 ),
                 attempts=3,
                 delay_seconds=2.0,
-                should_retry_result=lambda result: result is None,
+                should_retry_result=lambda result: result is None and should_retry_download(),
                 on_retry=on_retry_download,
             )
 

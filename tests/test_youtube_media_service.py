@@ -6,6 +6,8 @@ from services.platforms.youtube_media import (
     YTDLP_FORMAT_720,
     YouTubeMediaService,
     build_ytdlp_youtube_options,
+    is_missing_formats_error,
+    with_fallback_player_clients,
 )
 from tests.conftest import FakeYoutubeDL
 
@@ -130,7 +132,9 @@ def test_build_ytdlp_youtube_options_includes_optional_access_env(monkeypatch, t
 
     options = build_ytdlp_youtube_options(skip_download=True)
 
-    assert options["cookiefile"] == str(cookies)
+    # The browser jar wins: the file is only used when no browser is configured
+    # (or when YTDLP_YOUTUBE_COOKIES_MERGE opts into merging both).
+    assert "cookiefile" not in options
     assert options["cookiesfrombrowser"] == ("firefox", "Profile 1", None, None)
     assert options["extractor_args"]["youtube"]["player_client"] == ["web", "android"]
     assert options["extractor_args"]["youtube"]["po_token"] == ["web.gvs+token"]
@@ -176,3 +180,242 @@ def test_build_ytdlp_youtube_options_skips_missing_default_cookies_file(monkeypa
     options = build_ytdlp_youtube_options(skip_download=True)
 
     assert "cookiefile" not in options
+
+
+def test_build_ytdlp_youtube_options_does_not_force_player_clients(monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT", raising=False)
+    monkeypatch.delenv("YTDLP_YOUTUBE_PO_TOKEN", raising=False)
+
+    options = build_ytdlp_youtube_options(skip_download=True)
+
+    assert options["extractor_args"] == {}
+
+
+def test_with_fallback_player_clients_uses_pot_free_clients(monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS", raising=False)
+    monkeypatch.setenv("YTDLP_YOUTUBE_PLAYER_CLIENT", "web")
+    options = build_ytdlp_youtube_options(skip_download=True)
+
+    fallback = with_fallback_player_clients(options)
+
+    assert fallback["extractor_args"]["youtube"]["player_client"] == ["tv_samsung", "visionos"]
+    # The primary options must never be mutated: they are retried as-is elsewhere.
+    assert options["extractor_args"]["youtube"]["player_client"] == ["web"]
+
+
+def test_with_fallback_player_clients_can_be_disabled(monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT", raising=False)
+    monkeypatch.delenv("YTDLP_YOUTUBE_PO_TOKEN", raising=False)
+    monkeypatch.setenv("YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS", "")
+
+    options = build_ytdlp_youtube_options(skip_download=True)
+
+    assert with_fallback_player_clients(options) is None
+
+
+def test_is_missing_formats_error_matches_storyboard_only_extraction():
+    assert is_missing_formats_error(
+        Exception("ERROR: [youtube] DhmxUZF9zCI: Requested format is not available")
+    )
+    assert is_missing_formats_error("No video formats found!")
+    assert not is_missing_formats_error(Exception("Video unavailable"))
+
+
+@pytest.mark.asyncio
+async def test_download_with_ytdlp_metrics_retries_with_fallback_clients(tmp_path, monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT", raising=False)
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS", raising=False)
+    seen_clients: list[list[str]] = []
+
+    class FailingPrimaryYoutubeDL(FakeYoutubeDL):
+        def download(self, urls):
+            raise RuntimeError("ERROR: [youtube] abc123: Requested format is not available")
+
+    def failing_factory(options):
+        clients = options.get("extractor_args", {}).get("youtube", {}).get("player_client") or []
+        seen_clients.append(list(clients))
+        if not clients:
+            return FailingPrimaryYoutubeDL(options)
+        return FakeYoutubeDL(options, payload=b"fallback-bytes")
+
+    service = _make_service(tmp_path, youtube_dl_factory=failing_factory)
+
+    metrics = await service.download_with_ytdlp_metrics(
+        "https://youtube.com/shorts/abc123",
+        "video.mp4",
+        "bestvideo+bestaudio/best",
+        "youtube_video",
+    )
+
+    assert metrics is not None
+    assert Path(metrics.path).read_bytes() == b"fallback-bytes"
+    assert seen_clients[0] == []
+    assert seen_clients[1] == ["tv_samsung", "visionos"]
+
+
+@pytest.mark.asyncio
+async def test_download_with_ytdlp_does_not_retry_for_unavailable_video(tmp_path, monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT", raising=False)
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS", raising=False)
+    attempts: list[int] = []
+
+    class UnavailableYoutubeDL(FakeYoutubeDL):
+        def download(self, urls):
+            attempts.append(1)
+            raise RuntimeError("ERROR: [youtube] abc123: Video unavailable")
+
+    service = _make_service(tmp_path, youtube_dl_factory=lambda options: UnavailableYoutubeDL(options))
+
+    result = await service.download_with_ytdlp("https://youtube.com/watch?v=abc123", "video.mp4")
+
+    assert result is None
+    assert len(attempts) == 1
+
+
+def test_build_ytdlp_youtube_options_chrome_browser_wins_over_cookie_file(monkeypatch, tmp_path):
+    cookies = tmp_path / "cookies.txt"
+    cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    monkeypatch.setenv("YTDLP_YOUTUBE_COOKIES_FILE", str(cookies))
+    monkeypatch.setenv(
+        "YTDLP_YOUTUBE_COOKIES_FROM_BROWSER",
+        "chrome:/home/firefoxbot/.config/google-chrome/Default",
+    )
+
+    options = build_ytdlp_youtube_options(skip_download=True)
+
+    assert options["cookiesfrombrowser"] == (
+        "chrome",
+        "/home/firefoxbot/.config/google-chrome/Default",
+        None,
+        None,
+    )
+    assert "cookiefile" not in options
+
+
+def test_build_ytdlp_youtube_options_prefers_browser_cookies_over_cookie_file(monkeypatch, tmp_path):
+    """Merging a live browser jar with an exported file breaks the YouTube session."""
+    cookies = tmp_path / "cookies.txt"
+    cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    monkeypatch.setenv("YTDLP_YOUTUBE_COOKIES_FILE", str(cookies))
+    monkeypatch.setenv(
+        "YTDLP_YOUTUBE_COOKIES_FROM_BROWSER",
+        "firefox:/home/firefoxbot/.config/mozilla/firefox/p2u2gipq.default-release",
+    )
+    monkeypatch.delenv("YTDLP_YOUTUBE_COOKIES_MERGE", raising=False)
+
+    options = build_ytdlp_youtube_options(skip_download=True)
+
+    assert options["cookiesfrombrowser"] == (
+        "firefox",
+        "/home/firefoxbot/.config/mozilla/firefox/p2u2gipq.default-release",
+        None,
+        None,
+    )
+    assert "cookiefile" not in options
+
+
+def test_build_ytdlp_youtube_options_can_merge_cookie_file_on_request(monkeypatch, tmp_path):
+    cookies = tmp_path / "cookies.txt"
+    cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    monkeypatch.setenv("YTDLP_YOUTUBE_COOKIES_FILE", str(cookies))
+    monkeypatch.setenv("YTDLP_YOUTUBE_COOKIES_FROM_BROWSER", "firefox:/tmp/profile")
+    monkeypatch.setenv("YTDLP_YOUTUBE_COOKIES_MERGE", "1")
+
+    options = build_ytdlp_youtube_options(skip_download=True)
+
+    assert options["cookiefile"] == str(cookies)
+    assert options["cookiesfrombrowser"] == ("firefox", "/tmp/profile", None, None)
+
+
+def test_get_youtube_video_retries_when_metadata_has_no_streams(tmp_path, monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT", raising=False)
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS", raising=False)
+    seen_clients: list[list[str]] = []
+
+    class StoryboardOnlyYoutubeDL(FakeYoutubeDL):
+        def extract_info(self, url, download):
+            return {
+                "id": "abc123",
+                "title": "Storyboards only",
+                "webpage_url": url,
+                # Real YouTube storyboards: vcodec/acodec "none", protocol mhtml.
+                "formats": [
+                    {"format_id": "sb0", "ext": "mhtml", "protocol": "mhtml", "vcodec": "none", "acodec": "none"}
+                ],
+            }
+
+    def factory(options):
+        clients = options.get("extractor_args", {}).get("youtube", {}).get("player_client") or []
+        seen_clients.append(list(clients))
+        if not clients:
+            return StoryboardOnlyYoutubeDL(options)
+        return FakeYoutubeDL(
+            options,
+            extract_info_result={
+                "id": "abc123",
+                "title": "Recovered",
+                "webpage_url": "https://youtube.com/shorts/abc123",
+                "formats": [{"format_id": "18", "vcodec": "avc1", "acodec": "mp4a", "height": 360}],
+            },
+        )
+
+    service = _make_service(tmp_path, youtube_dl_factory=factory)
+
+    info = service.get_youtube_video("https://youtube.com/shorts/abc123")
+
+    assert info["title"] == "Recovered"
+    assert seen_clients == [[], ["tv_samsung", "visionos"]]
+
+
+def test_get_youtube_video_keeps_first_result_when_fallback_is_also_empty(tmp_path, monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT", raising=False)
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS", raising=False)
+
+    class StoryboardOnlyYoutubeDL(FakeYoutubeDL):
+        def extract_info(self, url, download):
+            return {
+                "id": "abc123",
+                "title": "Storyboards only",
+                "webpage_url": url,
+                # Real YouTube storyboards: vcodec/acodec "none", protocol mhtml.
+                "formats": [
+                    {"format_id": "sb0", "ext": "mhtml", "protocol": "mhtml", "vcodec": "none", "acodec": "none"}
+                ],
+            }
+
+    service = _make_service(tmp_path, youtube_dl_factory=lambda options: StoryboardOnlyYoutubeDL(options))
+
+    info = service.get_youtube_video("https://youtube.com/shorts/abc123")
+
+    assert info["title"] == "Storyboards only"
+
+
+def test_build_ytdlp_youtube_options_passes_the_pot_provider_url(monkeypatch):
+    monkeypatch.delenv("YTDLP_YOUTUBE_PLAYER_CLIENT", raising=False)
+    monkeypatch.setenv("YTDLP_YOUTUBE_POT_BASE_URL", "http://127.0.0.1:4417")
+
+    options = build_ytdlp_youtube_options(skip_download=True)
+
+    assert options["extractor_args"] == {
+        "youtubepot-bgutilhttp": {"base_url": ["http://127.0.0.1:4417"]}
+    }
+
+
+def test_build_options_reads_extra_extractor_args(monkeypatch):
+    monkeypatch.setenv("YTDLP_YOUTUBE_EXTRACTOR_ARGS", "formats=duplicate;player-client=web")
+
+    options = build_ytdlp_youtube_options()
+
+    assert options["extractor_args"]["youtube"] == {
+        "formats": ["duplicate"],
+        "player_client": ["web"],
+    }
+
+
+def test_extra_extractor_args_override_the_player_client_variable(monkeypatch):
+    monkeypatch.setenv("YTDLP_YOUTUBE_PLAYER_CLIENT", "default")
+    monkeypatch.setenv("YTDLP_YOUTUBE_EXTRACTOR_ARGS", "player_client=web,mweb")
+
+    options = build_ytdlp_youtube_options()
+
+    assert options["extractor_args"]["youtube"]["player_client"] == ["web", "mweb"]

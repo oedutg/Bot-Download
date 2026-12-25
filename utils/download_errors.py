@@ -65,10 +65,17 @@ def classify_failure(error) -> Failure:
     text = str(error or '')[-8000:].lower()
     phrases = (
         ('redirect_loop', ('too many redirects', 'toomanyredirects', 'exceeded 30 redirects')),
-        ('authentication', ('login required', 'please log in', 'authentication required', 'sign in to confirm')),
+        ('authentication', (
+            'login required', 'please log in', 'authentication required', 'sign in to confirm',
+            'log in to confirm', 'no longer valid', 'have likely been rotated',
+        )),
         ('access_denied', ("blocked by network security", 'access denied')),
         ('rate_limited', ('too many requests', 'rate limit exceeded')),
         ('region', ('not available in your country', 'geo-restricted', 'region-restricted', 'not made this video available in your country', 'not available from your location', 'georestrictederror', 'geo restricted')),
+        ('not_found', (
+            'video unavailable', 'this video is unavailable', 'video has been removed',
+            'has been removed by the uploader', 'does not exist',
+        )),
         ('restricted', ('private account', 'private video', 'private post')),
         ('unsupported', ('unsupported url:', 'unsupported url ')),
         ('timeout', ('timed out', 'timeouterror', 'readtimeout', 'connecttimeout')),
@@ -127,6 +134,24 @@ def note_failure(error, sink=None):
 
 def best_failure():
     return max(_failures.get(), key=lambda f: _PRIORITY.get(f.reason, 0), default=Failure('unknown'))
+
+
+#: Failures a second attempt cannot fix: repeating them only multiplies requests. With
+#: YouTube that is expensive -- a flagged request is answered by deleting the session
+#: cookie (LOGIN_INFO), which breaks every later download for the whole bot.
+NON_RETRYABLE_REASONS = frozenset({
+    'authentication',
+    'verification',
+    'not_found',
+    'restricted',
+    'too_large',
+    'unsupported',
+})
+
+
+def should_retry_download() -> bool:
+    """False when the last recorded failure is one that a retry cannot change."""
+    return best_failure().reason not in NON_RETRYABLE_REASONS
 
 
 def reset_failures():
