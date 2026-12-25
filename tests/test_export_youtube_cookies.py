@@ -81,3 +81,62 @@ def test_resolve_profile_requires_a_profile(monkeypatch):
 
     with pytest.raises(SystemExit):
         export.resolve_profile(None)
+
+
+def _write_jar(path, cookies):
+    lines = ["# Netscape HTTP Cookie File", ""]
+    lines += [f".youtube.com\tTRUE\t/\tFALSE\t0\t{name}\tx" for name in cookies]
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def test_if_needed_reseeds_a_jar_without_login_info(tmp_path, monkeypatch):
+    """A signed-out jar must be re-seeded even if a lenient client still gets formats."""
+    out = _write_jar(tmp_path / "youtube.txt", ["SAPISID", "VISITOR_INFO1_LIVE"])
+    monkeypatch.setattr(export, "load_env", lambda: None)
+    monkeypatch.setattr(export, "resolve_profile", lambda _arg: "firefox:/tmp/profile")
+    monkeypatch.setattr(export, "validate", lambda *_a, **_k: "ok")
+    exported = {"called": False}
+
+    def fake_export(_profile, path):
+        exported["called"] = True
+        return {"cookies": 3, "login_info": True, "sapisid": True}
+
+    monkeypatch.setattr(export, "export_from_browser", fake_export)
+
+    assert export.main(["--if-needed", "--out", str(out)]) == 0
+    assert exported["called"] is True
+
+
+def test_if_needed_skips_a_signed_in_jar(tmp_path, monkeypatch):
+    out = _write_jar(tmp_path / "youtube.txt", ["LOGIN_INFO", "SAPISID"])
+    monkeypatch.setattr(export, "load_env", lambda: None)
+    monkeypatch.setattr(export, "validate", lambda *_a, **_k: "ok")
+    monkeypatch.setattr(
+        export, "export_from_browser", lambda *_a, **_k: pytest.fail("should not re-seed")
+    )
+
+    assert export.main(["--if-needed", "--out", str(out)]) == 0
+
+
+def test_validate_uses_the_player_client_from_env(monkeypatch):
+    seen = {}
+
+    class FakeYDL:
+        def __init__(self, options):
+            seen.update(options)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def extract_info(self, *_a, **_k):
+            return {"formats": [{"vcodec": "avc1"}]}
+
+    monkeypatch.setenv("YTDLP_YOUTUBE_PLAYER_CLIENT", "web")
+    monkeypatch.setattr(export.yt_dlp, "YoutubeDL", FakeYDL)
+
+    assert export.validate(Path("/tmp/cookies.txt"), 10.0) == "ok"
+    assert seen["extractor_args"] == {"youtube": {"player_client": ["web"]}}

@@ -64,6 +64,13 @@ PROFILE_ENV_ORDER = (
     "YOUTUBE_FIREFOX_PROFILE",
     "MEDIA_FIREFOX_PROFILE",
 )
+PLAYER_CLIENT_ENV = "YTDLP_YOUTUBE_PLAYER_CLIENT"
+
+
+def env_player_clients() -> list[str]:
+    """Player clients the bot itself would use, so validation matches production."""
+    raw = os.getenv(PLAYER_CLIENT_ENV, "")
+    return [part.strip() for part in raw.split(",") if part.strip()]
 
 
 def load_env() -> None:
@@ -149,6 +156,11 @@ def validate(path: Path, timeout: float) -> str:
         "extractor_retries": 0,
         "logger": logger,
     }
+    clients = env_player_clients()
+    if clients:
+        # Validate the way the bot runs: a lenient default client list can answer
+        # "ok" on the probe video while the configured client returns LOGIN_REQUIRED.
+        options["extractor_args"] = {"youtube": {"player_client": clients}}
     try:
         with yt_dlp.YoutubeDL(options) as ydl:
             info = ydl.extract_info(PROBE_URL, download=False) or {}
@@ -202,8 +214,18 @@ def main(argv: Iterable[str] | None = None) -> int:
     if existing_file and not args.force:
         existing = YoutubeDLCookieJar(str(out_path))
         existing.load()
-        _print_summary(f"current {out_path.name}", jar_summary(existing))
-        if not args.no_validate:
+        existing_summary = jar_summary(existing)
+        _print_summary(f"current {out_path.name}", existing_summary)
+        if not looks_authenticated(existing_summary):
+            # No LOGIN_INFO/SAPISID means the file holds no session at all. Do not
+            # "validate" it: a lenient client can still answer formats for a video and
+            # hide the fact that the session is gone (that is how --if-needed used to
+            # report "nothing to do" forever on a signed-out jar).
+            print(
+                "the current file holds no signed-in session (LOGIN_INFO/SAPISID missing):\n"
+                "sign in to YouTube in the browser profile, then run this script again"
+            )
+        elif not args.no_validate:
             status = validate(out_path, args.timeout)
             print(f"current file validation: {status}")
             if status == "ok":
@@ -220,13 +242,14 @@ def main(argv: Iterable[str] | None = None) -> int:
     print(f"reading cookies from {profile.split(':', 1)[0]} profile (read-only)")
     summary = export_from_browser(profile, out_path)
     _print_summary("exported cookies", summary)
-    if not looks_authenticated(summary):
+    signed_out = not looks_authenticated(summary)
+    if signed_out:
         print(
             "the browser profile is not signed in to YouTube: open that profile, sign in,\n"
             "then run this script again (the file was written anyway)"
         )
     if args.no_validate:
-        return 0
+        return 1 if signed_out else 0
     status = validate(out_path, args.timeout)
     print(f"validation: {status}")
     if status != "ok":
@@ -236,7 +259,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             "youtube.com cookies, close the window. See README 'YouTube 403'."
         )
         return 1
-    return 0
+    return 1 if signed_out else 0
 
 
 if __name__ == "__main__":

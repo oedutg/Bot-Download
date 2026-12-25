@@ -224,8 +224,16 @@ Daily cron example (re-seeds only when needed, so nothing to do by hand):
 15 5 * * * cd /root/Bot-Download && venv/bin/python scripts/export_youtube_cookies.py --if-needed >> logs/youtube_cookies.log 2>&1
 ```
 
+`--if-needed` treats a file **without** `LOGIN_INFO` as dead and re-seeds it, because such
+a file holds no session at all — even when some lenient player client still answers with
+formats for a test video. `--if-needed` also validates with the player client from
+`.env` (`YTDLP_YOUTUBE_PLAYER_CLIENT`), so "still works" means "works the way the bot will
+call it", and it exits non-zero when the browser profile itself is signed out.
+
 The only manual step left is signing in again in that browser profile when YouTube logs
-the account out (the script and the bot both log `no longer valid` when it happens).
+the account out (the script and the bot both log `no longer valid` when it happens). A
+jar summary such as `LOGIN_INFO=False | SAPISID=True` is the fingerprint of that state:
+the cookies are there, the session behind them is not.
 
 Use a **single** cookie source. `YTDLP_YOUTUBE_COOKIES_FILE` is ignored whenever
 `YTDLP_YOUTUBE_COOKIES_FROM_BROWSER` is set (override with
