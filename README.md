@@ -546,6 +546,16 @@ journalctl -u bot-download.service --since "1 hour ago" | grep -iE "youtube|yt-d
 tail -f logs/bot_log.log logs/error_log.log
 ```
 
+### Retries stop at the failures a retry cannot fix
+
+`handlers/youtube.py` retries a download up to three times, but only when the last
+failure could change: `utils.download_errors.should_retry_download()` returns `False` for
+`authentication`, `verification`, `not_found`, `restricted`, `too_large` and
+`unsupported`. This matters most on YouTube, where each flagged request is answered by
+deleting the session cookie — retrying an auth failure three times in seven seconds used
+to turn "one restricted video" into "the whole bot needs a re-seed". A transient `403` on
+the player API or a `503` still retries.
+
 `LOG_LEVEL=WARNING` is the cheapest way to stop the journal from filling with per-request
 `INFO` lines when only failures matter; `DEBUG` is what to use when a download needs
 tracing line by line (it also surfaces yt-dlp's debug messages).
