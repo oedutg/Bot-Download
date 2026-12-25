@@ -468,6 +468,30 @@ practice:
   answer `403` on the player API even with a valid session and token (`tv_simply` is
   skipped outright because it does not accept cookies).
 
+#### Updating the build (do this monthly, and whenever YouTube breaks again)
+
+The `sabr` tag is a rolling pre-release, so "update" is "install it again"; a plain
+`pip install -U yt-dlp` would silently replace it with the released build and the
+storyboards come back. Check, then update, then prove it:
+
+```bash
+scripts/install_youtube_sabr.sh --bot --check   # installed vs the published build
+scripts/install_youtube_sabr.sh --bot           # reinstall (picks the current build)
+systemctl restart bot-download.service
+venv/bin/yt-dlp --remote-components ejs:github \
+  --cookies cookies/youtube.txt \
+  --extractor-args "youtube:formats=duplicate;player-client=web" -F "<url>" | grep -cE "sabr"
+```
+
+The last command must print a number greater than zero. If `--check` says "the SABR
+downloader is missing", the venv is on a released yt-dlp without SABR support.
+
+When [PR #13515](https://github.com/yt-dlp/yt-dlp/pull/13515) lands in a release, drop the
+fork for good: `scripts/install_youtube_sabr.sh --bot --remove` and
+`venv/bin/pip install -U "yt-dlp[default]"`, then re-test. Keep
+`YTDLP_YOUTUBE_REMOTE_COMPONENTS=ejs:github` — the JavaScript challenge solver is an
+upstream requirement, not a SABR-build detail.
+
 For the bot, which calls yt-dlp as a library:
 
 ```env

@@ -16,6 +16,7 @@
 #   scripts/install_youtube_sabr.sh --bot           # the bot venv (./venv next to this repo)
 #   scripts/install_youtube_sabr.sh --venv /opt/x   # elsewhere
 #   scripts/install_youtube_sabr.sh --bot --remove  # back to the released build
+#   scripts/install_youtube_sabr.sh --bot --check   # is the installed build current?
 #
 # The bot calls yt-dlp as a library, so `--bot` is what makes the bot itself download
 # SABR formats. `web` is the only client that works here; keep the extractor args below.
@@ -29,6 +30,7 @@ TARBALL_URL="https://github.com/bashonly/yt-dlp/releases/download/${TAG}/yt-dlp.
 GIT_URL="git+https://github.com/coletdjnz/yt-dlp-dev@feat/youtube/sabr"
 WITH_POT_PLUGIN=1
 REMOVE=0
+CHECK=0
 
 log() { printf '%s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -46,6 +48,7 @@ while [ $# -gt 0 ]; do
         --tag) TAG="${2:?--tag needs a value}"; shift 2; TARBALL_URL="https://github.com/bashonly/yt-dlp/releases/download/${TAG}/yt-dlp.tar.gz" ;;
         --no-pot-plugin) WITH_POT_PLUGIN=0; shift ;;
         --remove) REMOVE=1; shift ;;
+        --check) CHECK=1; shift ;;
         -h|--help) usage 0 ;;
         *) die "unknown argument: $1 (try --help)" ;;
     esac
@@ -54,6 +57,54 @@ done
 PY="$VENV/bin/python"
 PIP=("$PY" -m pip)
 command -v "$PY" >/dev/null 2>&1 || die "$PY not found; create the venv first or pass --venv"
+
+if [ "$CHECK" -eq 1 ]; then
+    # The `sabr` tag is a rolling pre-release: CI republishes it, so "update" means
+    # "install it again". Compare what is installed with what is published.
+    "$PY" - "$VENV" "$TAG" <<'CHECKPY'
+import json
+import subprocess
+import sys
+import urllib.request
+from pathlib import Path
+
+venv, tag = Path(sys.argv[1]), sys.argv[2]
+installed = subprocess.run(
+    [str(venv / "bin" / "yt-dlp"), "--version"], capture_output=True, text=True, check=False
+).stdout.strip() or "not installed"
+has_sabr = subprocess.run(
+    [str(venv / "bin" / "python"), "-c", "import yt_dlp.downloader.sabr"],
+    capture_output=True,
+    check=False,
+).returncode == 0
+print("venv      :", venv)
+print("installed :", installed + (" (SABR)" if has_sabr else " (NO SABR downloader)"))
+try:
+    with urllib.request.urlopen(
+        f"https://api.github.com/repos/bashonly/yt-dlp/releases/tags/{tag}", timeout=20
+    ) as response:
+        release = json.load(response)
+except Exception as exc:
+    print("upstream  : could not check (" + type(exc).__name__ + ")")
+    sys.exit(0)
+name = release.get("name") or release.get("tag_name") or ""
+published = (release.get("published_at") or "")[:19].replace("T", " ")
+print("upstream  :", name, "(published " + published + ")")
+build = name.split()[-1] if name.split() else ""
+# A release build stamps `YYYY.MM.DD.HHMMSS`; the PR-branch fallback only reports its
+# base release (three parts), so it cannot be compared with the tag by string.
+from_branch = len(installed.split(".")) < 4
+if not has_sabr:
+    print("action    : the SABR downloader is missing -> install it again (no --check)")
+elif build and build in installed:
+    print("action    : up to date")
+elif from_branch:
+    print("action    : installed from the PR branch (no build stamp) -> verify with a real -F test")
+else:
+    print("action    : newer build available -> run this script again without --check")
+CHECKPY
+    exit 0
+fi
 
 if [ "$REMOVE" -eq 1 ]; then
     log "== removing the SABR build from $VENV"
