@@ -101,6 +101,8 @@ SPOTIFY_MARKET=UA
 YTDLP_YOUTUBE_COOKIES_FILE=cookies/youtube.txt
 # Alternative to a cookie file, useful only when running on the same machine as the browser:
 # YTDLP_YOUTUBE_COOKIES_FROM_BROWSER=firefox:Profile 1
+# Browser cookies win over the cookie file; merge both jars only if you really need to:
+# YTDLP_YOUTUBE_COOKIES_MERGE=1
 # The Docker image includes Deno; outside Docker the bot also falls back to Node 22+.
 # Override executable discovery only when a runtime is not on PATH:
 # YTDLP_YOUTUBE_JS_RUNTIMES=deno:/path/to/deno,node:/path/to/node
@@ -176,6 +178,22 @@ Recommended setup:
 5. Keep `YTDLP_YOUTUBE_COOKIES_FILE=cookies/youtube.txt` in `.env`, or omit it and let the default path be used.
 6. The image includes Deno and installs the matching `yt-dlp-ejs` package, so JS challenges work without extra configuration. If your network or deployment intentionally omits that package, set `YTDLP_YOUTUBE_REMOTE_COMPONENTS=ejs:github` as a fallback.
 7. Restart the bot after replacing cookies or changing YouTube `yt-dlp` options.
+
+Export the cookies the way the [yt-dlp wiki](https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies)
+recommends, otherwise YouTube rotates them and the bot starts failing with
+`The provided YouTube account cookies are no longer valid ... LOGIN_REQUIRED`:
+open a **private/incognito** window, sign in to YouTube, navigate to
+`https://www.youtube.com/robots.txt`, export only `youtube.com` cookies, then **close**
+the private window and never open that session again. Cookies harvested from a regular
+profile that stays open (or that the bot reuses for other platforms) get rotated by
+YouTube and stop working within minutes.
+
+Use a **single** cookie source. `YTDLP_YOUTUBE_COOKIES_FILE` is ignored whenever
+`YTDLP_YOUTUBE_COOKIES_FROM_BROWSER` is set (override with
+`YTDLP_YOUTUBE_COOKIES_MERGE=1`), because yt-dlp writes the merged jar back into the
+cookie file and the mixture makes YouTube invalidate the session. To keep the shared
+Firefox profile for other platforms but use a cookie file for YouTube, set
+`YOUTUBE_FIREFOX_PROFILE=` (empty) as well.
 
 The `cookies` directory is kept in git with `cookies/.gitkeep`, but real cookie files are ignored by git and Docker builds. Treat `cookies/youtube.txt` like a password: do not commit it, paste it in chats, or bake it into images.
 

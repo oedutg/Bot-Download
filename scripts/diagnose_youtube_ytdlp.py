@@ -47,6 +47,7 @@ PROBE_CLIENT_SETS: tuple[tuple[str, ...], ...] = (
 MARKERS = {
     "api_403": ("unable to download api page: http error 403", "http error 403: forbidden"),
     "api_429": ("http error 429", "too many requests"),
+    "cookies_invalid": ("no longer valid", "have likely been rotated"),
     "bot_check": ("sign in to confirm", "confirm you're not a bot", "confirm you’re not a bot"),
     "sabr": ("sabr streaming", "sabr-only"),
     "login_required": ("please log in", "login required", "sign in"),
@@ -285,6 +286,16 @@ def _recommend(results: list[dict[str, Any]], diagnostics: dict[str, Any]) -> in
             "  2. update yt-dlp to the nightly build: venv/bin/pip install -U --pre yt-dlp[default]\n"
             "  3. install a PO Token provider (bgutil-ytdlp-pot-provider) and test the web client:\n"
             "     --clients web   # needs a working provider, otherwise it also fails"
+        )
+    elif "cookies_invalid" in markers:
+        print(
+            "yt-dlp says the account cookies are no longer valid (YouTube rotated them).\n"
+            "Re-export them the way the yt-dlp wiki recommends, so they are never rotated:\n"
+            "  1. open a private/incognito window and sign in to YouTube\n"
+            "  2. in that same tab go to https://www.youtube.com/robots.txt\n"
+            "  3. export only youtube.com cookies with a cookies.txt extension, then CLOSE\n"
+            "     the private window (never open that session in a browser again)\n"
+            "  4. keep a single cookie source: either the exported file or the browser profile"
         )
     elif "bot_check" in markers:
         if any(item["cookies"] == "with" for item in results):

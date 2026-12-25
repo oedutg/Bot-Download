@@ -132,7 +132,9 @@ def test_build_ytdlp_youtube_options_includes_optional_access_env(monkeypatch, t
 
     options = build_ytdlp_youtube_options(skip_download=True)
 
-    assert options["cookiefile"] == str(cookies)
+    # The browser jar wins: the file is only used when no browser is configured
+    # (or when YTDLP_YOUTUBE_COOKIES_MERGE opts into merging both).
+    assert "cookiefile" not in options
     assert options["cookiesfrombrowser"] == ("firefox", "Profile 1", None, None)
     assert options["extractor_args"]["youtube"]["player_client"] == ["web", "android"]
     assert options["extractor_args"]["youtube"]["po_token"] == ["web.gvs+token"]
@@ -290,7 +292,8 @@ def test_build_ytdlp_youtube_options_chrome_browser_wins_over_cookie_file(monkey
     assert "cookiefile" not in options
 
 
-def test_build_ytdlp_youtube_options_keeps_cookie_file_for_firefox(monkeypatch, tmp_path):
+def test_build_ytdlp_youtube_options_prefers_browser_cookies_over_cookie_file(monkeypatch, tmp_path):
+    """Merging a live browser jar with an exported file breaks the YouTube session."""
     cookies = tmp_path / "cookies.txt"
     cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
     monkeypatch.setenv("YTDLP_YOUTUBE_COOKIES_FILE", str(cookies))
@@ -298,6 +301,7 @@ def test_build_ytdlp_youtube_options_keeps_cookie_file_for_firefox(monkeypatch, 
         "YTDLP_YOUTUBE_COOKIES_FROM_BROWSER",
         "firefox:/home/firefoxbot/.config/mozilla/firefox/p2u2gipq.default-release",
     )
+    monkeypatch.delenv("YTDLP_YOUTUBE_COOKIES_MERGE", raising=False)
 
     options = build_ytdlp_youtube_options(skip_download=True)
 
@@ -307,7 +311,20 @@ def test_build_ytdlp_youtube_options_keeps_cookie_file_for_firefox(monkeypatch, 
         None,
         None,
     )
+    assert "cookiefile" not in options
+
+
+def test_build_ytdlp_youtube_options_can_merge_cookie_file_on_request(monkeypatch, tmp_path):
+    cookies = tmp_path / "cookies.txt"
+    cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    monkeypatch.setenv("YTDLP_YOUTUBE_COOKIES_FILE", str(cookies))
+    monkeypatch.setenv("YTDLP_YOUTUBE_COOKIES_FROM_BROWSER", "firefox:/tmp/profile")
+    monkeypatch.setenv("YTDLP_YOUTUBE_COOKIES_MERGE", "1")
+
+    options = build_ytdlp_youtube_options(skip_download=True)
+
     assert options["cookiefile"] == str(cookies)
+    assert options["cookiesfrombrowser"] == ("firefox", "/tmp/profile", None, None)
 
 
 def test_get_youtube_video_retries_when_metadata_has_no_streams(tmp_path, monkeypatch):

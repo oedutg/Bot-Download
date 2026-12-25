@@ -107,6 +107,12 @@ def _parse_cookies_from_browser(value: str) -> tuple[str, Optional[str], Optiona
     return browser_name.lower(), profile, keyring.upper() if keyring else None, container
 
 
+def _cookies_merge_enabled() -> bool:
+    """Opt-in to merging the browser jar with a cookie file."""
+    value = os.getenv("YTDLP_YOUTUBE_COOKIES_MERGE", "")
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _configured_player_clients() -> list[str]:
     """Return the player clients requested through the environment, if any."""
     value = os.getenv(PLAYER_CLIENT_ENV)
@@ -164,22 +170,38 @@ def build_ytdlp_youtube_options(**overrides: Any) -> dict[str, Any]:
 
     cookies_from_browser = os.getenv("YTDLP_YOUTUBE_COOKIES_FROM_BROWSER")
     if cookies_from_browser and cookies_from_browser.strip():
+        browser_spec = None
         try:
-            options["cookiesfrombrowser"] = _parse_cookies_from_browser(cookies_from_browser)
-            if options["cookiesfrombrowser"][0] == "chrome" and options.pop("cookiefile", None):
+            browser_spec = _parse_cookies_from_browser(cookies_from_browser)
+            options["cookiesfrombrowser"] = browser_spec
+        except ValueError as exc:
+            logging.warning("Ignoring %s", exc)
+
+        if browser_spec is not None:
+            if browser_spec[0] == "chrome":
                 # Chrome cookies need the profile keyring; on a server this usually
                 # yields an empty jar, and mixing it with a cookie file hid the issue.
                 logging.warning(
-                    "YTDLP_YOUTUBE_COOKIES_FROM_BROWSER uses Chrome, so the cookie file is ignored; "
-                    "prefer a Firefox profile (YTDLP_YOUTUBE_COOKIES_FROM_BROWSER=firefox:/path) "
-                    "or an exported cookies.txt (YTDLP_YOUTUBE_COOKIES_FILE)"
+                    "YTDLP_YOUTUBE_COOKIES_FROM_BROWSER uses Chrome, which needs the profile keyring; "
+                    "prefer a Firefox profile (firefox:/path) or an exported cookies.txt"
                 )
-            elif "cookiefile" in options:
+            cookie_file = options.get("cookiefile")
+            if cookie_file and not _cookies_merge_enabled():
+                # yt-dlp writes the merged jar back into the cookie file, and mixing a
+                # live browser session with an exported file makes YouTube answer
+                # "the provided cookies are no longer valid" / LOGIN_REQUIRED.
+                options.pop("cookiefile", None)
                 logging.info(
-                    "Both cookiesfrombrowser and cookiefile configured; yt-dlp merges both jars"
+                    "Using browser cookies only; ignoring YTDLP_YOUTUBE_COOKIES_FILE=%s "
+                    "(set YTDLP_YOUTUBE_COOKIES_MERGE=1 to merge both jars)",
+                    cookie_file,
                 )
-        except ValueError as exc:
-            logging.warning("Ignoring %s", exc)
+            elif cookie_file:
+                logging.info(
+                    "Merging YTDLP_YOUTUBE_COOKIES_FILE=%s with the browser jar "
+                    "(YTDLP_YOUTUBE_COOKIES_MERGE is enabled)",
+                    cookie_file,
+                )
 
     # Preserve the existing explicit browser configuration when supplied.
     if not (cookies_from_browser and cookies_from_browser.strip()):
