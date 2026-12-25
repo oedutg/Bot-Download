@@ -106,6 +106,14 @@ def export_from_browser(profile: str, out_path: Path) -> dict[str, Any]:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     jar.filename = str(out_path)
     jar.save(ignore_discard=True, ignore_expires=True)
+    try:
+        # The bot keeps rotating these cookies in place, so only its user may read them.
+        out_path.chmod(0o600)
+    except OSError as exc:
+        print(f"warning: could not set permissions on {out_path}: {exc}")
+    if not out_path.is_file():
+        raise SystemExit(f"yt-dlp did not write {out_path}")
+    print(f"wrote {out_path} ({out_path.stat().st_size} bytes)")
     return summary
 
 
@@ -191,7 +199,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     profile = resolve_profile(args.profile)
     print(f"reading cookies from {profile.split(':', 1)[0]} profile (read-only)")
     summary = export_from_browser(profile, out_path)
-    _print_summary(f"exported {out_path.name}", summary)
+    _print_summary("exported cookies", summary)
     if not looks_authenticated(summary):
         print(
             "the browser profile is not signed in to YouTube: open that profile, sign in,\n"
