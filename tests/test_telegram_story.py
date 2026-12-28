@@ -172,6 +172,7 @@ def _configure_handler(monkeypatch, tmp_path):
     message = SimpleNamespace(
         text=URL, from_user=SimpleNamespace(id=1),
         chat=SimpleNamespace(id=1), answer=AsyncMock(),
+        reply_document=AsyncMock(), reply_video=AsyncMock(), reply_photo=AsyncMock(),
     )
     lease = Mock()
     monkeypatch.setattr(handler, "OUTPUT_DIR", str(tmp_path))
@@ -182,7 +183,10 @@ def _configure_handler(monkeypatch, tmp_path):
     }))
     monkeypatch.setattr(handler, "get_bot_url", AsyncMock(return_value="https://t.me/TestBot"))
     monkeypatch.setattr(handler, "maybe_delete_user_message", AsyncMock())
-    monkeypatch.setattr(handler, "send_cached_media_entries", AsyncMock())
+    monkeypatch.setattr(handler, "react_to_message", AsyncMock())
+    monkeypatch.setattr(handler, "safe_edit_text", AsyncMock())
+    monkeypatch.setattr(handler, "safe_delete_message", AsyncMock())
+    monkeypatch.setattr(handler, "build_video_send_kwargs", AsyncMock(return_value=({"supports_streaming": True}, None)))
     monkeypatch.setattr(handler, "handle_download_error", AsyncMock())
     monkeypatch.setattr(handler, "handle_video_too_large", AsyncMock())
     return message, lease
@@ -199,11 +203,13 @@ async def test_handler_respects_settings_and_does_not_persist_media(monkeypatch,
 
     monkeypatch.setattr(handler, "download_story", AsyncMock(side_effect=download))
     await handler.process_telegram_story(message)
-    args, kwargs = handler.send_cached_media_entries.await_args
-    assert args[1][0]["kind"] == "video"
-    assert args[1][0]["cached"] is True
-    assert "cache_key" not in args[1][0]
-    assert kwargs["as_document"] is True
+    message.reply_document.assert_awaited_once()
+    kwargs = message.reply_document.await_args.kwargs
+    assert str(kwargs["document"].path).endswith("story.mp4")
+    assert kwargs["allow_sending_without_reply"] is True
+    assert kwargs["disable_content_type_detection"] is True
+    assert "Story from: @example" in kwargs["caption"]
+    assert [call.args[1] for call in handler.react_to_message.await_args_list] == ["👾", "👍"]
     assert kwargs["reply_markup"].inline_keyboard[0][0].url == CANONICAL
     assert "Story text &lt; &amp;" in kwargs["caption"]
     handler.maybe_delete_user_message.assert_awaited_once_with(message, "on")
@@ -225,9 +231,12 @@ async def test_handler_rejects_without_deletion_and_cleans_temp_files(monkeypatc
         handler.handle_video_too_large.assert_awaited_once()
     else:
         handler.handle_download_error.assert_awaited_once()
-    handler.send_cached_media_entries.assert_not_awaited()
+    message.reply_document.assert_not_awaited()
+    message.reply_video.assert_not_awaited()
+    message.reply_photo.assert_not_awaited()
     handler.maybe_delete_user_message.assert_not_awaited()
     lease.mark_success.assert_not_called()
+    handler.safe_delete_message.assert_awaited_once_with(message.answer.return_value)
     lease.finish.assert_called_once()
     assert not list(tmp_path.iterdir())
 
@@ -271,3 +280,43 @@ async def test_mixed_batch_uses_dedicated_router():
     assert items[0].router is handler.router
     assert items[0].service == "telegram_story"
     assert items[1].service == "youtube"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "language", "label"), [
+    ("photo", "pt", "Story de: @example"),
+    ("video", "es", "Historia de: @example"),
+])
+async def test_native_reply_attribution_when_original_caption_disabled(
+    monkeypatch, tmp_path, kind, language, label,
+):
+    from i18n import reset_locale, set_locale
+    message, lease = _configure_handler(monkeypatch, tmp_path)
+    handler.load_user_settings.return_value = {
+        "captions": "off", "as_document": "off", "url_button": "off",
+    }
+
+    async def download(url, directory, max_bytes):
+        path = directory / ("story.jpg" if kind == "photo" else "story.mp4")
+        path.write_bytes(b"test")
+        return service.DownloadedStory(kind, path, "Original creator caption")
+
+    monkeypatch.setattr(handler, "download_story", AsyncMock(side_effect=download))
+    token = set_locale(language)
+    try:
+        await handler.process_telegram_story(message)
+    finally:
+        reset_locale(token)
+    sender = message.reply_photo if kind == "photo" else message.reply_video
+    sender.assert_awaited_once()
+    kwargs = sender.await_args.kwargs
+    assert label in kwargs["caption"]
+    assert "Original creator caption" not in kwargs["caption"]
+    assert kwargs["allow_sending_without_reply"] is True
+    if kind == "video":
+        assert kwargs["supports_streaming"] is True
+    assert [call.args[1] for call in handler.react_to_message.await_args_list] == ["👾", "👍"]
+    assert "Telegram Story:" in message.answer.await_args.args[0]
+    assert "Telegram Story:" in handler.safe_edit_text.await_args.args[1]
+    handler.safe_delete_message.assert_awaited_once_with(message.answer.return_value)
+    lease.mark_success.assert_called_once()
+    assert not list(tmp_path.iterdir())

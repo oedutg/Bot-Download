@@ -550,5 +550,6 @@
   "help_menu.platforms.footer": "Use os botões para abrir a ajuda, testar o modo inline ou ajustar as configurações.",
   "telegram_story.not_configured": "O download de Stories do Telegram ainda não está configurado.",
   "telegram_story.unavailable": "Story indisponível ou protegido contra salvamento. Apenas Stories públicos disponíveis podem ser baixados.",
-  "telegram_story.temporary": "Não foi possível consultar o Story agora. Tente novamente mais tarde."
+  "telegram_story.temporary": "Não foi possível consultar o Story agora. Tente novamente mais tarde.",
+  "telegram_story.attribution": "Story de: {username}"
 }

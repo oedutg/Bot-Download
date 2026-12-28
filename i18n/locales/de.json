@@ -550,5 +550,6 @@
   "help_menu.platforms.footer": "Öffne über die Schaltflächen die Hilfe, den Inline-Modus oder die Einstellungen.",
   "telegram_story.not_configured": "Telegram-Story-Downloads sind noch nicht eingerichtet.",
   "telegram_story.unavailable": "Story nicht verfügbar oder gegen Speichern geschützt. Nur verfügbare öffentliche Stories können heruntergeladen werden.",
-  "telegram_story.temporary": "Die Story konnte gerade nicht abgerufen werden. Versuche es später erneut."
+  "telegram_story.temporary": "Die Story konnte gerade nicht abgerufen werden. Versuche es später erneut.",
+  "telegram_story.attribution": "Story von: {username}"
 }

@@ -550,5 +550,6 @@
   "help_menu.platforms.footer": "استخدم الأزرار لفتح المساعدة أو تجربة الوضع المضمّن أو تعديل الإعدادات.",
   "telegram_story.not_configured": "لم يتم إعداد تنزيل قصص تيليجرام بعد.",
   "telegram_story.unavailable": "القصة غير متاحة أو محمية من الحفظ. يمكن تنزيل القصص العامة المتاحة فقط.",
-  "telegram_story.temporary": "تعذر جلب القصة الآن. يرجى المحاولة لاحقًا."
+  "telegram_story.temporary": "تعذر جلب القصة الآن. يرجى المحاولة لاحقًا.",
+  "telegram_story.attribution": "قصة من: {username}"
 }

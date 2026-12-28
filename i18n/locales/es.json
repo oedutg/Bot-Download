@@ -550,5 +550,6 @@
   "help_menu.platforms.footer": "Usa los botones para abrir la ayuda, probar el modo inline o ajustar la configuración.",
   "telegram_story.not_configured": "La descarga de historias de Telegram aún no está configurada.",
   "telegram_story.unavailable": "Historia no disponible o protegida contra el guardado. Solo se pueden descargar historias públicas disponibles.",
-  "telegram_story.temporary": "No se pudo consultar la historia en este momento. Inténtalo más tarde."
+  "telegram_story.temporary": "No se pudo consultar la historia en este momento. Inténtalo más tarde.",
+  "telegram_story.attribution": "Historia de: {username}"
 }

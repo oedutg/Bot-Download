@@ -550,5 +550,6 @@
   "help_menu.platforms.footer": "Usa i pulsanti per aprire la guida, provare la modalità inline o modificare le impostazioni.",
   "telegram_story.not_configured": "Il download delle storie di Telegram non è ancora configurato.",
   "telegram_story.unavailable": "Storia non disponibile o protetta dal salvataggio. Si possono scaricare solo storie pubbliche disponibili.",
-  "telegram_story.temporary": "Impossibile recuperare la storia adesso. Riprova più tardi."
+  "telegram_story.temporary": "Impossibile recuperare la storia adesso. Riprova più tardi.",
+  "telegram_story.attribution": "Storia di: {username}"
 }
