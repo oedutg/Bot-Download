@@ -10,6 +10,7 @@ The project is built on `aiogram 3`, uses `SQLAlchemy + Alembic` for persistence
 
 - Download media from TikTok, Instagram, Threads, YouTube, SoundCloud, Spotify, Pinterest, and X/Twitter
 - Download public Threads post photos, videos, and carousels directly from their page metadata
+- Download individual public Telegram Stories (photos/videos) via an optional MTProto user session; private or saving-protected stories are not downloaded.
 - Support direct bot usage and Telegram inline mode flows
 - Per-user settings for captions, info buttons, URL buttons, MP3 buttons, and auto-delete
 - Shared download queue with backpressure, retries, and large-download worker handoff
@@ -97,6 +98,11 @@ SPOTIFY_CLIENT_ID=
 SPOTIFY_CLIENT_SECRET=
 SPOTIFY_MARKET=UA
 
+# Optional: public Telegram Stories (requires a dedicated, authorized USER account; not BOT_TOKEN).
+TELEGRAM_STORIES_API_ID=
+TELEGRAM_STORIES_API_HASH=
+TELEGRAM_STORIES_SESSION=
+
 # Optional YouTube access helpers for yt-dlp
 YTDLP_YOUTUBE_COOKIES_FILE=cookies/youtube.txt
 # Alternative to a cookie file, useful only when running on the same machine as the browser:
@@ -150,6 +156,12 @@ BATCH_LINKS_MAX_CONCURRENCY=2
 BATCH_LINKS_PARALLEL_QUEUE_DEPTH_THRESHOLD=2
 BATCH_LINKS_PARALLEL_ACTIVE_JOBS_THRESHOLD=3
 ```
+
+### Telegram Stories setup (optional)
+
+Create your own API credentials at https://my.telegram.org/apps and authorize a dedicated Telegram user account locally using Telethon's StringSession. Store the session string only in the deployment's protected environment; it grants access to that account and must never be committed, pasted into chat, or logged. The bot does not initiate interactive sign-in.
+
+Once configured, send a public link like `https://t.me/example/s/123` in a private chat or a supported group. The handler respects the caption, URL, document and delete-message settings. It rejects private/restricted, saving-protected, unavailable and oversized stories, and does not reuse cached story downloads. It does not fetch live stories, private chat history, albums, separate soundtracks or media via inline/guest mode.
 
 ### 4. Run locally
 

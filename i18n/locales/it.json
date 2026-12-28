@@ -547,5 +547,8 @@
   "help_menu.platforms.deezer_note": "Invia il link del brano.",
   "help_menu.platforms.linkedin_note": "Invia il link del post o un link breve compatibile.",
   "help_menu.platforms.reddit_note": "Invia il link del post per ricevere il testo o i contenuti disponibili.",
-  "help_menu.platforms.footer": "Usa i pulsanti per aprire la guida, provare la modalità inline o modificare le impostazioni."
+  "help_menu.platforms.footer": "Usa i pulsanti per aprire la guida, provare la modalità inline o modificare le impostazioni.",
+  "telegram_story.not_configured": "Il download delle storie di Telegram non è ancora configurato.",
+  "telegram_story.unavailable": "Storia non disponibile o protetta dal salvataggio. Si possono scaricare solo storie pubbliche disponibili.",
+  "telegram_story.temporary": "Impossibile recuperare la storia adesso. Riprova più tardi."
 }

@@ -547,5 +547,8 @@
   "help_menu.platforms.deezer_note": "Envie o link da faixa.",
   "help_menu.platforms.linkedin_note": "Envie o link da publicação ou um link curto compatível.",
   "help_menu.platforms.reddit_note": "Envie o link do post para receber o texto ou a mídia disponível.",
-  "help_menu.platforms.footer": "Use os botões para abrir a ajuda, testar o modo inline ou ajustar as configurações."
+  "help_menu.platforms.footer": "Use os botões para abrir a ajuda, testar o modo inline ou ajustar as configurações.",
+  "telegram_story.not_configured": "O download de Stories do Telegram ainda não está configurado.",
+  "telegram_story.unavailable": "Story indisponível ou protegido contra salvamento. Apenas Stories públicos disponíveis podem ser baixados.",
+  "telegram_story.temporary": "Não foi possível consultar o Story agora. Tente novamente mais tarde."
 }

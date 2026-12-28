@@ -73,6 +73,11 @@ async def _process_pending_message(message: types.Message) -> None:
 
 
 async def _process_supported_link(message: types.Message, service: str, url: str) -> None:
+    if service == "telegram_story":
+        from handlers.telegram_story import process_telegram_story
+        await process_telegram_story(message, direct_url=url)
+        return
+
     if service == "audible":
         from handlers import audible
         await audible.process_audible(message, direct_url=url)

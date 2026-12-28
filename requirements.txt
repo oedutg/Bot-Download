@@ -23,3 +23,5 @@ playwright==1.64.1
 pydantic==2.13.5
 
 psycopg[binary]==3.3.9
+
+telethon==1.45.0

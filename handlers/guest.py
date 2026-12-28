@@ -30,6 +30,7 @@ _DEEZER_LINK_REGEX = re.compile(
 )
 
 _GUEST_SERVICE_NAMES = {
+    "telegram_story": "Telegram Stories",
     "tiktok": "TikTok",
     "youtube": "YouTube",
     "instagram": "Instagram",

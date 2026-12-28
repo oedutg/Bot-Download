@@ -547,5 +547,8 @@
   "help_menu.platforms.deezer_note": "Send the track link.",
   "help_menu.platforms.linkedin_note": "Send the post or a supported short link.",
   "help_menu.platforms.reddit_note": "Send the post link to receive the available text or media.",
-  "help_menu.platforms.footer": "Use the buttons to open help, try inline mode, or adjust settings."
+  "help_menu.platforms.footer": "Use the buttons to open help, try inline mode, or adjust settings.",
+  "telegram_story.not_configured": "Telegram Story downloads are not configured yet.",
+  "telegram_story.unavailable": "Story unavailable or protected against saving. Only available public stories can be downloaded.",
+  "telegram_story.temporary": "Could not retrieve the story right now. Please try again later."
 }

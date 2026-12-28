@@ -5,6 +5,7 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from services.links.linkedin import LINKEDIN_URL
 from services.links.audible import AUDIBLE_URL_REGEX
+from services.links.telegram_story import STORY_URL, extract_story_url
 
 
 _TRAILING_URL_PUNCTUATION = ".,;:!?)]}>\"'"
@@ -18,6 +19,7 @@ TWITCH_CLIP_URL = re.compile(
 
 
 _SERVICE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("telegram_story", STORY_URL),
     ("twitch", TWITCH_CLIP_URL),
     ("linkedin", LINKEDIN_URL),
     ("audible", re.compile("(" + AUDIBLE_URL_REGEX + ")", re.IGNORECASE)),
@@ -84,6 +86,8 @@ def _clean_url(url: str) -> str:
 
 def canonicalize_supported_url(service: str, url: str) -> str:
     cleaned = _clean_url(url)
+    if service == "telegram_story":
+        return extract_story_url(cleaned) or cleaned
     if service == "twitch":
         return cleaned
     try:
