@@ -1,4 +1,4 @@
-from utils.download_errors import download_attempt, note_failure
+from utils.download_errors import classify_failure, download_attempt, note_failure
 from services.platforms.firefox_cookies import firefox_ytdlp_options
 import asyncio
 import copy
@@ -29,8 +29,8 @@ from utils.download_manager import (
 logging = logging.bind(service="youtube_media")
 
 YTDLP_FORMAT_720 = (
+    "bestvideo*[height<=720][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
     "best[height<=720][ext=mp4][vcodec^=avc1][acodec!=none]/"
-    "bestvideo[height<=720][ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
     "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/"
     "bestvideo[height<=720]+bestaudio/"
     "best[height<=720][ext=mp4]/best[height<=720]"
@@ -53,6 +53,7 @@ DEFAULT_YOUTUBE_COOKIES_FILE = os.path.join(BASE_DIR, "cookies", "youtube.txt")
 
 PLAYER_CLIENT_ENV = "YTDLP_YOUTUBE_PLAYER_CLIENT"
 PLAYER_CLIENT_FALLBACKS_ENV = "YTDLP_YOUTUBE_PLAYER_CLIENT_FALLBACKS"
+PREFER_DEFAULT_ENV = "YTDLP_YOUTUBE_PREFER_DEFAULT"
 # Extra `--extractor-args` for the youtube extractor, e.g. `formats=duplicate` to also
 # expose SABR formats (needs a SABR-capable yt-dlp build) or `player_client=web,mweb`.
 EXTRACTOR_ARGS_ENV = "YTDLP_YOUTUBE_EXTRACTOR_ARGS"
@@ -169,6 +170,47 @@ def with_fallback_player_clients(ydl_opts: dict[str, Any]) -> Optional[dict[str,
     fallback_opts = copy.deepcopy(ydl_opts)
     fallback_opts.setdefault("extractor_args", {}).setdefault("youtube", {})["player_client"] = clients
     return fallback_opts
+
+
+def video_client_attempt_options(
+    ydl_opts: dict[str, Any], *, prefer_default: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Prefer the authenticated automatic player, retaining the configured path.
+
+    The no-provider attempt is per request, not a global plugin or environment
+    change. The existing web/SABR/provider configuration is kept intact for one
+    compatible-format fallback, never for login or access restrictions.
+    """
+    enabled = os.getenv(PREFER_DEFAULT_ENV, "1").strip().lower() in {"1", "true", "yes", "on"}
+    if not prefer_default or not enabled or not (ydl_opts.get("cookiefile") or ydl_opts.get("cookiesfrombrowser")):
+        return ydl_opts, with_fallback_player_clients(ydl_opts)
+
+    primary = copy.deepcopy(ydl_opts)
+    extractors = primary.setdefault("extractor_args", {})
+    youtube_args = extractors.setdefault("youtube", {})
+    youtube_args["player_client"] = ["default"]
+    youtube_args["fetch_pot"] = ["never"]
+    youtube_args.pop("po_token", None)
+    # The previous web/SABR setup used formats=duplicate. Keep other explicit
+    # format settings, but don't require duplicate SABR formats on the first try.
+    formats = [item for item in youtube_args.get("formats", []) if item != "duplicate"]
+    if formats:
+        youtube_args["formats"] = formats
+    else:
+        youtube_args.pop("formats", None)
+    for key in tuple(extractors):
+        if key.startswith("youtubepot-"):
+            extractors.pop(key, None)
+
+    fallback = copy.deepcopy(ydl_opts) if primary != ydl_opts else with_fallback_player_clients(ydl_opts)
+    return primary, fallback
+
+
+def _client_fallback_allowed(error: BaseException | str) -> bool:
+    return is_missing_formats_error(error) and classify_failure(error).reason not in {
+        "authentication", "verification", "restricted", "not_found",
+        "region", "rate_limited", "access_denied",
+    }
 
 
 def build_ytdlp_youtube_options(**overrides: Any) -> dict[str, Any]:
@@ -299,18 +341,41 @@ def get_youtube_thumbnail_url(yt: Optional[dict[str, Any]]) -> Optional[str]:
 
 def get_video_stream(yt: dict, max_height: int = 720) -> dict | None:
     formats = yt.get("formats", [])
+
+    def height(item: dict[str, Any]) -> int:
+        try:
+            return int(item.get("height") or 0)
+        except (ValueError, TypeError):
+            return 0
+
     progressive = [
         item for item in formats
-        if item.get("vcodec") != "none"
-        and item.get("acodec") != "none"
+        if item.get("vcodec") not in (None, "none")
+        and item.get("acodec") not in (None, "none")
         and item.get("ext") == "mp4"
-        and int(item.get("height") or 0) <= max_height
+        and 0 < height(item) <= max_height
     ]
-    progressive.sort(key=lambda item: int(item.get("height", 0)), reverse=True)
+    progressive.sort(key=height, reverse=True)
     if progressive:
         best = progressive[0]
-        best["webpage_url"] = yt["webpage_url"]
-        return best
+        # A 360p combined stream should not displace an available 720p
+        # AVC video plus AAC audio. Returning None uses the merge path.
+        has_m4a = any(
+            item.get("vcodec") == "none" and item.get("ext") == "m4a"
+            and item.get("acodec") not in (None, "none")
+            for item in formats
+        )
+        higher_video = any(
+            item.get("acodec") == "none" and item.get("ext") == "mp4"
+            and str(item.get("vcodec") or "").startswith("avc1")
+            and height(best) < height(item) <= max_height
+            for item in formats
+        )
+        if has_m4a and higher_video:
+            return None
+        selected = dict(best)
+        selected["webpage_url"] = yt["webpage_url"]
+        return selected
 
     return None
 
@@ -370,31 +435,18 @@ class YouTubeMediaService:
     def _run_ytdlp_download(self, url: str, ydl_opts: dict[str, Any]) -> None:
         run_ytdlp_download(self._youtube_dl_factory, url, ydl_opts)
 
-    def _run_ytdlp_download_with_fallbacks(self, url: str, ydl_opts: dict[str, Any]) -> None:
-        """Download, retrying once with different player clients on "no formats".
-
-        When YouTube answers the player API with HTTP 403 (or forces SABR only), the
-        extractor still succeeds but exposes only storyboards, so yt-dlp raises
-        `Requested format is not available`. That failure is client/IP specific, so a
-        single retry with clients that do not need a PO Token usually recovers.
-        """
+    def _run_ytdlp_download_with_fallbacks(
+        self, url: str, ydl_opts: dict[str, Any], *, prefer_default: bool = True,
+    ) -> None:
+        primary, fallback = video_client_attempt_options(ydl_opts, prefer_default=prefer_default)
         try:
-            self._run_ytdlp_download(url, ydl_opts)
+            self._run_ytdlp_download(url, primary)
             return
         except Exception as exc:
-            fallback_opts = (
-                with_fallback_player_clients(ydl_opts) if is_missing_formats_error(exc) else None
-            )
-            if fallback_opts is None:
+            if fallback is None or not _client_fallback_allowed(exc):
                 raise
-            clients = fallback_opts["extractor_args"]["youtube"]["player_client"]
-            logging.warning(
-                "yt-dlp found no playable formats: url=%s error=%s; retrying with player_client=%s",
-                url,
-                exc,
-                ",".join(clients),
-            )
-        self._run_ytdlp_download(url, fallback_opts)
+            logging.info("YouTube video has no compatible formats; trying configured fallback once")
+        self._run_ytdlp_download(url, fallback)
 
     _resolve_downloaded_path = staticmethod(resolve_downloaded_path)
 
@@ -409,36 +461,42 @@ class YouTubeMediaService:
         return any(fmt.get("vcodec") not in (None, "none") for fmt in formats)
 
     def _extract_info_with_fallbacks(
-        self, url: str, ydl_opts: dict[str, Any]
+        self, url: str, ydl_opts: dict[str, Any], *, prefer_default: bool = True,
     ) -> Optional[dict[str, Any]]:
-        """Extract metadata, retrying with other clients when only storyboards exist.
+        """Retry compatible-format failures once, not authentication failures."""
+        primary, fallback = video_client_attempt_options(ydl_opts, prefer_default=prefer_default)
+        try:
+            info = self._extract_info(url, primary)
+        except Exception as exc:
+            if fallback is None or not _client_fallback_allowed(exc):
+                raise
+            return self._extract_info(url, fallback)
+        if self._has_video_streams(info) or fallback is None:
+            return info
 
-        `ignore_no_formats_error` keeps a refused extraction from raising, so without
-        this retry the caller receives an info dict with storyboards only and the
-        download has to fail once before the fallback clients are tried.
-        """
-        info = self._extract_info(url, ydl_opts)
-        if self._has_video_streams(info):
-            return info
-        fallback_opts = with_fallback_player_clients(ydl_opts)
-        if fallback_opts is None:
-            return info
-        clients = fallback_opts["extractor_args"]["youtube"]["player_client"]
-        logging.warning(
-            "YouTube metadata has no video formats: url=%s; retrying with player_client=%s",
-            url,
-            ",".join(clients),
-        )
-        fallback_info = self._extract_info(url, fallback_opts)
+        availability = (info or {}).get("availability")
+        if availability in {"private", "needs_auth", "premium_only", "subscriber_only"}:
+            note_failure("authentication" if availability == "needs_auth" else "restricted")
+            return None
+        # In the preferred authenticated mode, do not turn missing metadata or
+        # unknown availability into repeated login/verification requests.
+        if primary is not ydl_opts and availability not in {"public", "unlisted"}:
+            note_failure("No video formats found")
+            return None
+
+        logging.info("YouTube metadata has no compatible video formats; trying configured fallback once")
+        fallback_info = self._extract_info(url, fallback)
         return fallback_info if self._has_video_streams(fallback_info) else info
 
-    def get_youtube_video(self, url: str) -> Optional[dict[str, Any]]:
+    def get_youtube_video(self, url: str, *, prefer_default: bool = True) -> Optional[dict[str, Any]]:
         try:
             ydl_opts = build_ytdlp_youtube_options(
                 skip_download=True,
                 ignore_no_formats_error=True,
             )
-            return self._extract_info_with_fallbacks(url, ydl_opts)
+            return self._extract_info_with_fallbacks(
+                url, ydl_opts, prefer_default=prefer_default and "music.youtube." not in url.lower(),
+            )
         except Exception as exc:
             note_failure(exc)
             logging.error("Error fetching YouTube info: %s", exc)
@@ -466,7 +524,7 @@ class YouTubeMediaService:
                 candidate_url = f"https://www.youtube.com/watch?v={candidate['id']}"
             if not candidate_url:
                 return None
-            return self.get_youtube_video(str(candidate_url))
+            return self.get_youtube_video(str(candidate_url), prefer_default=False)
         except Exception as exc:
             note_failure(exc)
             logging.error("YouTube track search failed: query=%s error=%s", query, exc)
@@ -630,7 +688,7 @@ class YouTubeMediaService:
             ydl_opts["max_filesize"] = int(max_filesize)
         start = time.monotonic()
         try:
-            await asyncio.to_thread(self._run_ytdlp_download_with_fallbacks, url, ydl_opts)
+            await asyncio.to_thread(self._run_ytdlp_download_with_fallbacks, url, ydl_opts, prefer_default=False)
             elapsed = time.monotonic() - start
             resolved_path = final_path if os.path.exists(final_path) else None
             if not resolved_path:
