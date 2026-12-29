@@ -29,7 +29,7 @@ _BATCH_PROCESSING_EMOJI = '<tg-emoji emoji-id="5260491539167073671">🔄</tg-emo
 _BATCH_PROCESSING_DELAY = 4.0
 _BATCH_STATUS_DELETE_DELAY = 2.0
 _BATCH_END_EMOJI = '<tg-emoji emoji-id="5866355487255039002">🚀</tg-emoji>'
-_ALBUM_SERVICES = {"instagram", "threads", "tiktok", "pinterest", "twitter"}
+_ALBUM_SERVICES = {"instagram", "threads", "tiktok", "pinterest", "twitter", "facebook", "bluesky", "linkedin", "reddit", "spotify"}
 
 
 async def _process_inline_album_deeplink(message: types.Message, payload: str) -> bool:
@@ -73,6 +73,16 @@ async def _process_pending_message(message: types.Message) -> None:
 
 
 async def _process_supported_link(message: types.Message, service: str, url: str) -> None:
+    if service == "facebook":
+        from handlers.facebook import process_facebook_link
+        await process_facebook_link(message, direct_url=url)
+        return
+
+    if service == "bluesky":
+        from handlers.bluesky import process_bluesky_post
+        await process_bluesky_post(message, direct_url=url)
+        return
+
     if service == "telegram_story":
         from handlers.telegram_story import process_telegram_story
         await process_telegram_story(message, direct_url=url)

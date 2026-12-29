@@ -551,5 +551,9 @@
   "telegram_story.not_configured": "Telegram Story downloads are not configured yet.",
   "telegram_story.unavailable": "Story unavailable or protected against saving. Only available public stories can be downloaded.",
   "telegram_story.temporary": "Could not retrieve the story right now. Please try again later.",
-  "telegram_story.attribution": "Story from: {username}"
+  "telegram_story.attribution": "Story from: {username}",
+  "expanded_inline.download": "Download content",
+  "expanded_inline.ready": "{platform}: tap to download the content.",
+  "expanded_inline.private": "{platform}: open the bot in private chat to download this content.",
+  "expanded_inline.busy": "Download queue is busy. Please try again shortly."
 }

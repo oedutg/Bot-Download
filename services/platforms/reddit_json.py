@@ -77,13 +77,13 @@ def _load_cookies(profile):
     return jar
 
 
-def _fetch_post_sync(url, profile):
+def _fetch_post_sync(url, profile, public_only=False):
     from curl_cffi import requests
     deadline = time.monotonic() + 20
     requested = reddit_post_id(url)
     url = urlparse(url)._replace(scheme='https').geturl()
     headers = {**_HEADERS, 'Referer': url}
-    with requests.Session(impersonate='firefox147', cookies=requests.Cookies(_load_cookies(profile))) as session:
+    with requests.Session(impersonate='firefox147', cookies=requests.Cookies(CookieJar() if public_only else _load_cookies(profile))) as session:
         # Resolve short /s/ shares without forwarding cookies off Reddit.
         for _ in range(5):
             if reddit_post_id(url):
@@ -271,13 +271,13 @@ async def _thread_complete(function, *args):
         raise
 
 
-async def fetch_reddit_post(url, profile):
+async def fetch_reddit_post(url, profile, *, public_only=False):
     if not is_reddit_media_url(url):
         return {'status': 'invalid'}
     if urlparse(url).hostname in _IMAGE_HOSTS | {'v.redd.it'}:
         return {'status': 'direct'}
     try:
-        return await _thread_complete(_fetch_post_sync, url, profile)
+        return await _thread_complete(_fetch_post_sync, url, profile, True) if public_only else await _thread_complete(_fetch_post_sync, url, profile)
     except Exception as exc:
         return {'status': 'failed', 'error': type(exc).__name__}
 

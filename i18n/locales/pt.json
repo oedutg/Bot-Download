@@ -551,5 +551,9 @@
   "telegram_story.not_configured": "O download de Stories do Telegram ainda não está configurado.",
   "telegram_story.unavailable": "Story indisponível ou protegido contra salvamento. Apenas Stories públicos disponíveis podem ser baixados.",
   "telegram_story.temporary": "Não foi possível consultar o Story agora. Tente novamente mais tarde.",
-  "telegram_story.attribution": "Story de: {username}"
+  "telegram_story.attribution": "Story de: {username}",
+  "expanded_inline.download": "Baixar conteúdo",
+  "expanded_inline.ready": "{platform}: toque para baixar o conteúdo.",
+  "expanded_inline.private": "{platform}: abra o bot no privado para baixar este conteúdo.",
+  "expanded_inline.busy": "Fila de download ocupada. Tente novamente em instantes."
 }

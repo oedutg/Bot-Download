@@ -61,8 +61,8 @@ async def _send_text(message: types.Message, text: str, bot_url: str, markup=Non
     ~F.is_automatic_forward,
     F.text.regexp(POST_URL, mode="search") | F.caption.regexp(POST_URL, mode="search"),
 )
-async def process_bluesky_post(message: types.Message) -> None:
-    url = extract_post_url(get_message_text(message))
+async def process_bluesky_post(message: types.Message, *, direct_url: str | None = None) -> None:
+    url = extract_post_url(direct_url or get_message_text(message))
     if not url or not message.from_user:
         return
     if await is_banned(message.from_user.id, message.chat.id):

@@ -551,5 +551,9 @@
   "telegram_story.not_configured": "لم يتم إعداد تنزيل قصص تيليجرام بعد.",
   "telegram_story.unavailable": "القصة غير متاحة أو محمية من الحفظ. يمكن تنزيل القصص العامة المتاحة فقط.",
   "telegram_story.temporary": "تعذر جلب القصة الآن. يرجى المحاولة لاحقًا.",
-  "telegram_story.attribution": "قصة من: {username}"
+  "telegram_story.attribution": "قصة من: {username}",
+  "expanded_inline.download": "تنزيل المحتوى",
+  "expanded_inline.ready": "{platform}: اضغط لتنزيل المحتوى.",
+  "expanded_inline.private": "{platform}: افتح البوت في المحادثة الخاصة لتنزيل هذا المحتوى.",
+  "expanded_inline.busy": "قائمة انتظار التنزيل مشغولة. حاول مرة أخرى بعد قليل."
 }

@@ -418,6 +418,7 @@ async def _download_with_gallery_dl(
         cmd.extend(["-o", "directory=", "--filename", "{post_id}_{num}.{extension}"])
 
     if _is_facebook_url(url):
+        cmd.append("--config-ignore")
         cmd.extend(facebook_gallery_arguments(facebook_browser_profile, max_items=facebook_album_max))
     cookie_file = _resolve_cookie(url)
     cmd.extend(firefox_cookie_args(url, 'gallery-dl', cookie_file))
@@ -619,6 +620,8 @@ async def _download_with_ytdlp(
         "--no-check-certificates",
         "--no-playlist", "--socket-timeout", "30", "--retries", "2",
     ]
+    if _is_facebook_url(target_url):
+        info_args.append("--ignore-config")
     info_args.extend(firefox_cookie_args(target_url, 'yt-dlp', cookie_file))
 
     # Facebook's media pages often fail on metadata extraction while
@@ -665,6 +668,8 @@ async def _download_with_ytdlp(
         "-o", output_template,
     ]
     is_facebook = _is_facebook_url(target_url)
+    if _is_facebook_url(target_url):
+        base_download_args.append("--ignore-config")
     base_download_args.extend(firefox_cookie_args(target_url, 'yt-dlp', cookie_file))
     if is_facebook:
         base_download_args.extend(facebook_ytdlp_arguments(facebook_browser_profile))

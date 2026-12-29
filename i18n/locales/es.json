@@ -551,5 +551,9 @@
   "telegram_story.not_configured": "La descarga de historias de Telegram aún no está configurada.",
   "telegram_story.unavailable": "Historia no disponible o protegida contra el guardado. Solo se pueden descargar historias públicas disponibles.",
   "telegram_story.temporary": "No se pudo consultar la historia en este momento. Inténtalo más tarde.",
-  "telegram_story.attribution": "Historia de: {username}"
+  "telegram_story.attribution": "Historia de: {username}",
+  "expanded_inline.download": "Descargar contenido",
+  "expanded_inline.ready": "{platform}: toca para descargar el contenido.",
+  "expanded_inline.private": "{platform}: abre el bot en privado para descargar este contenido.",
+  "expanded_inline.busy": "La cola de descargas está ocupada. Inténtalo de nuevo en breve."
 }

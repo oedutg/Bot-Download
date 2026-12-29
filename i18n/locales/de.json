@@ -551,5 +551,9 @@
   "telegram_story.not_configured": "Telegram-Story-Downloads sind noch nicht eingerichtet.",
   "telegram_story.unavailable": "Story nicht verfügbar oder gegen Speichern geschützt. Nur verfügbare öffentliche Stories können heruntergeladen werden.",
   "telegram_story.temporary": "Die Story konnte gerade nicht abgerufen werden. Versuche es später erneut.",
-  "telegram_story.attribution": "Story von: {username}"
+  "telegram_story.attribution": "Story von: {username}",
+  "expanded_inline.download": "Inhalt herunterladen",
+  "expanded_inline.ready": "{platform}: zum Herunterladen des Inhalts antippen.",
+  "expanded_inline.private": "{platform}: öffne den Bot im privaten Chat, um diesen Inhalt herunterzuladen.",
+  "expanded_inline.busy": "Die Download-Warteschlange ist ausgelastet. Versuche es gleich erneut."
 }

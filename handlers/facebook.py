@@ -488,7 +488,7 @@ async def facebook_gallery_first_test_command(message: types.Message) -> None:
     & ~F.text.startswith("/")
 )
 async def process_facebook_link(
-    message: types.Message, *, facebook_gallery_first_test: bool = False,
+    message: types.Message, *, facebook_gallery_first_test: bool = False, direct_url: str | None = None,
 ) -> None:
     """Handle Facebook end-to-end without calling process_universal_link."""
     user_id = message.from_user.id if message.from_user else None
@@ -502,7 +502,7 @@ async def process_facebook_link(
     ):
         return
 
-    source = _extract_facebook_link(get_message_text(message))
+    source = _extract_facebook_link(direct_url or get_message_text(message))
     if not source:
         return
     lease = await claim_message_request(message, service="facebook", url=source)

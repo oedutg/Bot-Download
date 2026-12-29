@@ -18,6 +18,7 @@ import messages as bm
 from app_context import bot, db
 from handlers.utils import get_bot_url
 from services.links.detection import extract_supported_link
+from services.inline.public_media import SERVICE_NAMES, detect_extended_link
 from services.logger import logger as logging
 
 router = Router(name="guest")
@@ -30,7 +31,7 @@ _DEEZER_LINK_REGEX = re.compile(
 )
 
 _GUEST_SERVICE_NAMES = {
-    "telegram_story": "Telegram Stories",
+    **SERVICE_NAMES,
     "tiktok": "TikTok",
     "youtube": "YouTube",
     "instagram": "Instagram",
@@ -44,6 +45,7 @@ _GUEST_SERVICE_NAMES = {
 }
 
 _GUEST_INLINE_SERVICES = {
+    *SERVICE_NAMES,
     "tiktok",
     "youtube",
     "instagram",
@@ -59,6 +61,7 @@ _guest_last_request: dict[int, float] = {}
 _guest_download_tasks: set[asyncio.Task] = set()
 
 _GUEST_AUTO_RESULT_PREFIXES = {
+    "expanded_inline:": "expanded",
     "tiktok_inline:": "tiktok",
     "youtube_inline:": "youtube",
     "ytmusic_inline:": "ytmusic",
@@ -94,7 +97,7 @@ def _extract_guest_link(text: str) -> tuple[str, str] | None:
     if deezer:
         return "deezer", deezer.group(0).rstrip(".,;:!?)]}>\"'")
 
-    return extract_supported_link(text)
+    return detect_extended_link(text) or extract_supported_link(text)
 
 
 async def _resolve_guest_language(message: types.Message) -> str:
@@ -204,6 +207,12 @@ async def _start_guest_auto_download(
     }
 
     try:
+        if service == "expanded":
+            from handlers.expanded_inline import send_extended_inline
+
+            await send_extended_inline(**common)
+            return
+
         if service == "tiktok":
             from handlers.tiktok import _send_inline_tiktok_video
 
@@ -359,6 +368,12 @@ async def _dispatch_existing_inline_handler(
     service: str,
     query: GuestInlineQueryAdapter,
 ) -> bool:
+    if service in SERVICE_NAMES:
+        from handlers.expanded_inline import extended_inline_query
+
+        await extended_inline_query(query, detected=(service, query.query))
+        return True
+
     if service == "tiktok":
         from handlers.tiktok import inline_tiktok_query
 
