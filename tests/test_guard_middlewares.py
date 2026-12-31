@@ -3,7 +3,6 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from aiogram.enums import ChatType
-from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, InlineQuery, Message
 
 import middlewares
@@ -272,132 +271,27 @@ async def test_private_chat_guard_allows_private_messages_and_irrelevant_group_m
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "text",
-    [
-        "https://youtube.com/watch?v=demo",
-        "https://soundcloud.com/artist/track",
-        "https://pin.it/demo123",
-    ],
-)
-async def test_private_chat_guard_sends_typing_and_calls_handler_when_dm_is_open(text):
+@pytest.mark.parametrize("text", ["https://youtube.com/watch?v=demo", "https://soundcloud.com/artist/track", "https://pin.it/demo123"])
+async def test_group_download_never_requires_private_chat(text):
     middleware = private_chat_guard.PrivateChatGuardMiddleware()
     handler = AsyncMock(return_value="handled")
-    bot = SimpleNamespace(send_chat_action=AsyncMock())
+    bot = SimpleNamespace(send_chat_action=AsyncMock(side_effect=RuntimeError("no private chat")))
     event = Mock(spec=Message)
     event.chat = SimpleNamespace(type=ChatType.SUPERGROUP)
     event.from_user = SimpleNamespace(id=8, is_bot=False)
     event.text = text
     event.caption = None
-
-    result = await middleware(handler, event, {"bot": bot})
-
-    assert result == "handled"
-    bot.send_chat_action.assert_awaited_once_with(chat_id=8, action="typing")
+    assert await middleware(handler, event, {"bot": bot}) == "handled"
+    bot.send_chat_action.assert_not_awaited()
     handler.assert_awaited_once_with(event, {"bot": bot})
 
 
 @pytest.mark.asyncio
-async def test_private_chat_guard_creates_pending_request_when_user_has_no_dm(monkeypatch):
-    private_chat_guard._can_dm_cache.clear()
-
-    middleware = private_chat_guard.PrivateChatGuardMiddleware()
-    handler = AsyncMock()
-    sent_requests = []
-    existing_pending = private_chat_guard.PendingRequest(
-        service="youtube",
-        url="https://youtu.be/old",
-        notice_chat_id=-100,
-        notice_message_id=555,
-    )
-    bot = SimpleNamespace(
-        send_chat_action=AsyncMock(
-            side_effect=TelegramBadRequest(
-                method=SimpleNamespace(__api_method__="sendChatAction"),
-                message="chat not found",
-            )
-        ),
-        delete_message=AsyncMock(),
-        get_me=AsyncMock(return_value=SimpleNamespace(username="maxloadbot")),
-    )
+@pytest.mark.parametrize("chat_type,automatic", [(ChatType.CHANNEL, False), (ChatType.SUPERGROUP, True)])
+async def test_channel_broadcasts_still_ignored(chat_type, automatic):
     event = Mock(spec=Message)
-    event.chat = SimpleNamespace(type=ChatType.SUPERGROUP)
-    event.from_user = SimpleNamespace(id=42, is_bot=False)
-    event.text = "https://tiktok.com/@demo/video/1"
-    event.caption = None
-    # The antispam bot has already deleted the source link, so replying
-    # would fail. An independent answer must still preserve the request.
-    event.reply = AsyncMock(
-        side_effect=TelegramBadRequest(
-            method=SimpleNamespace(__api_method__="sendMessage"),
-            message="message to be replied not found",
-        )
-    )
-    event.answer = AsyncMock(
-        return_value=SimpleNamespace(
-            chat=SimpleNamespace(id=-200),
-            message_id=777,
-        )
-    )
-
-    monkeypatch.setattr(private_chat_guard, "_bot_username", None)
-    monkeypatch.setattr(private_chat_guard, "get_pending", lambda user_id: existing_pending)
-    monkeypatch.setattr(private_chat_guard, "set_pending", lambda user_id, request: sent_requests.append((user_id, request)))
-    monkeypatch.setattr(private_chat_guard.bm, "dm_start_required", lambda **kwargs: "Open DM")
-    monkeypatch.setattr(
-        private_chat_guard.kb,
-        "start_private_chat_keyboard",
-        lambda username, **kwargs: f"keyboard:{username}",
-    )
-
-    result = await middleware(handler, event, {"bot": bot})
-
-    assert result is None
-    bot.delete_message.assert_awaited_once_with(-100, 555)
-    bot.get_me.assert_awaited_once()
-    event.reply.assert_not_awaited()
-    event.answer.assert_awaited_once_with("Open DM", reply_markup="keyboard:maxloadbot", allow_sending_without_reply=True)
-    handler.assert_not_awaited()
-    assert sent_requests[0][0] == 42
-    assert sent_requests[0][1].service == "tiktok"
-    assert sent_requests[0][1].url == "https://tiktok.com/@demo/video/1"
-    assert sent_requests[0][1].notice_chat_id == -200
-    assert sent_requests[0][1].notice_message_id == 777
-
-
-@pytest.mark.asyncio
-async def test_private_chat_guard_does_not_recreate_same_pending_request(monkeypatch):
-    middleware = private_chat_guard.PrivateChatGuardMiddleware()
+    event.chat = SimpleNamespace(type=chat_type)
+    event.is_automatic_forward = automatic
     handler = AsyncMock()
-    existing_pending = private_chat_guard.PendingRequest(
-        service="youtube",
-        url="https://youtu.be/demo",
-        notice_chat_id=-100,
-        notice_message_id=555,
-    )
-    bot = SimpleNamespace(
-        send_chat_action=AsyncMock(
-            side_effect=TelegramBadRequest(
-                method=SimpleNamespace(__api_method__="sendChatAction"),
-                message="chat not found",
-            )
-        ),
-        delete_message=AsyncMock(),
-        get_me=AsyncMock(),
-    )
-    event = Mock(spec=Message)
-    event.chat = SimpleNamespace(type=ChatType.SUPERGROUP)
-    event.from_user = SimpleNamespace(id=42, is_bot=False)
-    event.text = "https://www.youtube.com/watch?v=demo"
-    event.caption = None
-    event.reply = AsyncMock()
-
-    monkeypatch.setattr(private_chat_guard, "get_pending", lambda user_id: existing_pending)
-    monkeypatch.setattr(private_chat_guard, "set_pending", Mock())
-
-    result = await middleware(handler, event, {"bot": bot})
-
-    assert result is None
-    bot.delete_message.assert_not_awaited()
-    event.reply.assert_not_awaited()
+    assert await private_chat_guard.PrivateChatGuardMiddleware()(handler, event, {}) is None
     handler.assert_not_awaited()

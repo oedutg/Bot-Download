@@ -148,10 +148,12 @@ def _serialize_inline_result(result: Any) -> Any:
     return _strip_aiogram_defaults(payload)
 
 
-async def _answer_inline_query(query: types.InlineQuery, results: list[Any], **answer_kwargs: Any) -> None:
+async def _answer_inline_query(query: types.InlineQuery, results: list[Any], *, lang=None, **answer_kwargs: Any) -> None:
     query_id = getattr(query, "id", None)
     bot = getattr(query, "bot", None)
     if query_id and bot is not None and getattr(bot, "session", None) is not None:
+        from services.runtime.download_invite import invite_inline_results
+        results = await invite_inline_results(bot, results, locale=lang)
         method = RawAnswerInlineQuery(
             inline_query_id=query_id,
             results=[_serialize_inline_result(result) for result in results],
@@ -250,7 +252,7 @@ async def safe_answer_inline_query(
 
     sanitized_results = sanitize_inline_results(results, lang=user_lang)
     try:
-        await _answer_inline_query(query, sanitized_results, **answer_kwargs)
+        await _answer_inline_query(query, sanitized_results, lang=user_lang, **answer_kwargs)
     except TelegramAPIError as exc:
         error_text = str(exc)
         has_photo_results = any(
@@ -270,7 +272,7 @@ async def safe_answer_inline_query(
             force_remove_web_preview_urls=True,
             lang=user_lang,
         )
-        await _answer_inline_query(query, degraded_results, **answer_kwargs)
+        await _answer_inline_query(query, degraded_results, lang=user_lang, **answer_kwargs)
 
 
 def build_start_deeplink_url(bot_url: str, payload: str) -> str:

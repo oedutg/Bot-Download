@@ -69,7 +69,9 @@ async def _process_pending_message(message: types.Message) -> None:
     if not detected:
         return
     service, url = detected
-    await _process_supported_link(message, service, url)
+    from services.runtime.download_invite import download_delivery
+    with download_delivery(message.chat.id):
+        await _process_supported_link(message, service, url)
 
 
 async def _process_supported_link(message: types.Message, service: str, url: str) -> None:

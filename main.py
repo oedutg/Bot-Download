@@ -34,6 +34,7 @@ from config import (
 from services.download.queue import shutdown_download_queue
 from services.logger import logger as logging
 from services.runtime.analytics_status import record_drop as record_analytics_drop
+from services.runtime.download_invite import DownloadInviteContextMiddleware, DownloadInviteSessionMiddleware
 from services.runtime.telegram_deleted_reply import DeletedReplyFallbackMiddleware
 from services.runtime.telegram_rate_limit import TelegramRateLimitMiddleware
 from services.storage.db import AnalyticsEvent, DataBase
@@ -83,6 +84,7 @@ def create_app(
         api=TelegramAPIServer.from_base(api_url),
         timeout=session_timeout,
     )
+    session.middleware(DownloadInviteSessionMiddleware())
     session.middleware(DeletedReplyFallbackMiddleware())
     session.middleware(TelegramRateLimitMiddleware())
     default = DefaultBotProperties(parse_mode=ParseMode.HTML)
@@ -368,6 +370,7 @@ async def main():
 
             from middlewares.group_adult_guard import GroupAdultGuard
             dp.update.outer_middleware(GroupAdultGuard())
+            dp.update.outer_middleware(DownloadInviteContextMiddleware())
             dp.include_router(handlers.router)
 
             for middleware_cls in middlewares.__all__:

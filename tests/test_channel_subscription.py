@@ -112,24 +112,23 @@ async def test_unsubscribed_download_preserves_pending_request(gate, user, monke
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fallback", [False, True, "denied"])
-async def test_group_notice_is_private_and_cached(gate, user, fallback):
+async def test_group_notice_prefers_private_and_has_group_fallback(gate, user, fallback):
     msg = message(user, "supergroup")
     notice = NS(chat=NS(id=user.id if fallback else msg.chat.id), message_id=789)
     bot = NS(send_message=AsyncMock(return_value=notice))
     if fallback:
-        bot.send_message.side_effect = [error(), error() if fallback == "denied" else notice]
+        bot.send_message.side_effect = [error(), error(), notice] if fallback == "denied" else [error(), notice]
     result = await gate._notify(msg, bot, user, "en")
     params = bot.send_message.call_args_list[0].kwargs
     assert params["ephemeral_message_parameters"].receiver_user_id == user.id
-    if fallback:
+    if fallback is True:
         assert bot.send_message.call_args.kwargs["chat_id"] == user.id
     if fallback == "denied":
-        assert result is None
-    else:
-        assert result == (notice.chat.id, 789)
-        count = bot.send_message.await_count
-        assert await gate._notify(msg, bot, user, "en") == result
-        assert bot.send_message.await_count == count
+        assert bot.send_message.call_args.kwargs["chat_id"] == msg.chat.id
+    assert result == (notice.chat.id, 789)
+    count = bot.send_message.await_count
+    assert await gate._notify(msg, bot, user, "en") == result
+    assert bot.send_message.await_count == count
 
 
 @pytest.mark.asyncio
@@ -159,7 +158,7 @@ async def test_verify_and_resume(gate, user, monkeypatch, state):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("result", ["invalid", "dm_required", "ok"])
+@pytest.mark.parametrize("result", ["invalid", "ok"])
 async def test_resume_feedback(gate, user, monkeypatch, result):
     monkeypatch.setattr(coordination, "resume_pending_request", AsyncMock(return_value=result))
     send = AsyncMock()
@@ -167,7 +166,7 @@ async def test_resume_feedback(gate, user, monkeypatch, result):
     bot = NS(get_me=AsyncMock(return_value=NS(username="TestBot")))
     await gate._resume_after_verify(NS(), bot, user, "en", NS())
     assert send.await_count == int(result != "ok")
-    assert bot.get_me.await_count == int(result == "dm_required")
+    bot.get_me.assert_not_awaited()
 
 
 @pytest.mark.asyncio

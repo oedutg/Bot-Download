@@ -125,9 +125,8 @@ async def handle_channel_membership(event: ChatMemberUpdated, bot):
                 user_id,
             )
 
-        elif result in {"dm_required", "invalid"}:
+        elif result == "invalid":
             from aiogram.types import EphemeralMessageParameters
-            import keyboards as kb
 
             lang = notices[-1].lang if notices else "pt"
             chat_id = pending.source_chat_id or user_id
@@ -140,20 +139,8 @@ async def handle_channel_membership(event: ChatMemberUpdated, bot):
                     )
                 )
 
-            if result == "dm_required":
-                bot_info = await bot.get_me()
-                text = (
-                    _t('handlers.channel_membership.handle_channel_membership.9d218ae6', None)
-                )
-                keyboard = kb.start_private_chat_keyboard(
-                    bot_info.username,
-                    lang=lang,
-                )
-            else:
-                text = (
-                    _t('handlers.channel_membership.handle_channel_membership.0179218d', None)
-                )
-                keyboard = None
+            text = _t('handlers.channel_membership.handle_channel_membership.0179218d', lang)
+            keyboard = None
 
             await bot.send_message(
                 chat_id=chat_id,

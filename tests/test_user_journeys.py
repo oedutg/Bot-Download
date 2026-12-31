@@ -76,7 +76,7 @@ def _guard_message(
 
 
 @pytest.mark.asyncio
-async def test_group_link_requires_dm_then_replays_after_private_start(monkeypatch):
+async def test_group_link_downloads_directly_and_legacy_pending_can_resume(monkeypatch):
     from middlewares import private_chat_guard
     private_chat_guard._can_dm_cache.clear()
     monkeypatch.setattr(pending_requests, "_pending", {})
@@ -117,19 +117,19 @@ async def test_group_link_requires_dm_then_replays_after_private_start(monkeypat
 
     result = await middleware(handler, group_message, {"bot": bot_for_group})
 
-    assert result is None
-    handler.assert_not_awaited()
-    group_message.reply.assert_not_awaited()
-    group_message.answer.assert_awaited_once()
-    assert group_message.answer.await_args.kwargs["allow_sending_without_reply"] is True
-    pending = pending_requests.get_pending(42)
-    assert pending is not None
-    assert pending.service == "youtube"
-    assert pending.url == "https://www.youtube.com/watch?v=demo123"
-    assert pending.source_chat_id == -100500
-    assert pending.source_message_id == 55
+    assert result == "handled"
+    handler.assert_awaited_once()
+    bot_for_group.send_chat_action.assert_not_awaited()
+    group_message.answer.assert_not_awaited()
+    assert pending_requests.get_pending(42) is None
+    # Requests saved by a previous version are still recoverable.
+    pending_requests.set_pending(42, pending_requests.PendingRequest(
+        service="youtube", url="https://www.youtube.com/watch?v=demo123",
+        notice_chat_id=-100500, notice_message_id=77,
+        source_chat_id=-100500, source_message_id=55,
+    ))
 
-    bot_for_private = SimpleNamespace(delete_message=AsyncMock())
+    bot_for_private = SimpleNamespace(delete_message=AsyncMock(), get_me=AsyncMock(return_value=SimpleNamespace(username="TestBot", id=123456)))
     process_pending = AsyncMock()
     send_analytics = AsyncMock()
     update_info = AsyncMock()
@@ -201,5 +201,5 @@ async def test_realistic_chain_allows_same_user_in_multiple_group_chats(monkeypa
     assert await _run_chain(repeated_first_group_message) is None
 
     assert final_handler.await_count == 2
-    assert shared_bot.send_chat_action.await_count == 1
+    shared_bot.send_chat_action.assert_not_awaited()
     repeated_first_group_message.answer.assert_not_awaited()

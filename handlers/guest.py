@@ -343,6 +343,8 @@ class GuestInlineQueryAdapter:
             )
         )
 
+        from services.runtime.download_invite import invite_inline_results
+        result = (await invite_inline_results(bot, [result], locale=self.lang))[0]
         sent = await self.message.answer_guest_query(result=result)
         self.answered = True
 

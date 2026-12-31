@@ -3,11 +3,6 @@ from __future__ import annotations
 import time
 from datetime import datetime, timezone
 
-from aiogram.exceptions import (
-    TelegramBadRequest,
-    TelegramForbiddenError,
-    TelegramNotFound,
-)
 from aiogram.types import Chat, Message
 
 from services.runtime.pending_requests import (
@@ -37,19 +32,6 @@ async def resume_pending_request(bot, user, pending) -> str:
     ):
         return "invalid"
 
-    if source_chat_id < 0:
-        try:
-            await bot.send_chat_action(
-                chat_id=user.id,
-                action="typing",
-            )
-        except (
-            TelegramForbiddenError,
-            TelegramNotFound,
-            TelegramBadRequest,
-        ):
-            return "dm_required"
-
     chat_type = (
         "private"
         if source_chat_id > 0
@@ -69,7 +51,10 @@ async def resume_pending_request(bot, user, pending) -> str:
 
     from handlers.media_download import _process_pending_message
 
-    await _process_pending_message(original_message)
+    from services.runtime.download_invite import download_delivery
+
+    with download_delivery(source_chat_id, getattr(user, "language_code", None)):
+        await _process_pending_message(original_message)
 
     # Não apaga uma solicitação mais recente do mesmo usuário.
     current = get_pending(user.id)

@@ -130,12 +130,20 @@ class ChannelSubscriptionMiddleware(BaseMiddleware):
                         user.id,
                         exc,
                     )
-                    notice = await bot.send_message(
-                        chat_id=user.id,
-                        text=text,
-                        reply_markup=keyboard,
-                        parse_mode="HTML",
-                    )
+                    try:
+                        notice = await bot.send_message(
+                            chat_id=user.id,
+                            text=text,
+                            reply_markup=keyboard,
+                            parse_mode="HTML",
+                        )
+                    except TelegramAPIError:
+                        # A new user may not have a private chat with the bot yet.
+                        # Preserve channel gating without requiring /start in DM.
+                        notice = await bot.send_message(
+                            chat_id=message.chat.id, text=text, reply_markup=keyboard, parse_mode="HTML",
+                            message_thread_id=message.message_thread_id if getattr(message, "is_topic_message", False) else None,
+                        )
         except TelegramAPIError as exc:
             logging.warning(
                 "Falha ao mostrar inscrição obrigatória: %s",
@@ -227,18 +235,6 @@ class ChannelSubscriptionMiddleware(BaseMiddleware):
                 event, bot, user,
                 _t('middlewares.channel_subscription._resume_after_verify.3697e4d3', lang),
             )
-        elif result == "dm_required":
-            info = await bot.get_me()
-            await self._send_in_context(
-                event,
-                bot,
-                user,
-                bm.dm_start_required(lang=lang),
-                kb.start_private_chat_keyboard(
-                    info.username,
-                    lang=lang,
-                ),
-            )
 
     async def _verify(self, event, bot, user, lang):
 
@@ -321,7 +317,7 @@ class ChannelSubscriptionMiddleware(BaseMiddleware):
             return await handler(event, data)
 
         if isinstance(event, Message):
-            if event.chat.type == "channel":
+            if event.chat.type == "channel" or getattr(event, "is_automatic_forward", False) is True:
                 return None
 
             if event.chat.type != "private":
